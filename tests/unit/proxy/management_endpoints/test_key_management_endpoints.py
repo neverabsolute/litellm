@@ -48,7 +48,6 @@ from litellm.proxy.auth.auth_checks import (
     delete_cache_key_object,
     get_key_object,
     jwt_key_mapping_cache_key,
-    get_team_object,
 )
 from litellm.proxy.auth.user_api_key_auth import UserAPIKeyAuth
 from litellm.proxy.common_utils.auth_cache_invalidation_pubsub import AuthCacheInvalidationSubscriber

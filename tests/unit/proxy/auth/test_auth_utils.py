@@ -1714,7 +1714,10 @@ def test_get_model_from_request_checks_the_url_model_on_routes_served_from_the_u
 
 @pytest.mark.parametrize(
     "route, url_model",
-    [("/v1beta/models/premium-model:countTokens", "premium-model"), ("/models/premium-model:7b:countTokens", "premium-model:7b")],
+    [
+        ("/v1beta/models/premium-model:countTokens", "premium-model"),
+        ("/models/premium-model:7b:countTokens", "premium-model:7b"),
+    ],
 )
 def test_get_model_from_request_checks_count_tokens_on_the_url_model_over_proxy_wide_models(
     monkeypatch: pytest.MonkeyPatch, route: str, url_model: str
