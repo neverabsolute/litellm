@@ -1395,6 +1395,33 @@ async def _reject_and_read_failure_row(
     return exc_info.value, row_metadata
 
 
+_FORGED_CLIENT: Final = {"requester_ip_address": "198.51.100.4", "user_agent": "forged/1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"metadata": _FORGED_CLIENT},
+        {"litellm_metadata": _FORGED_CLIENT},
+        {"metadata": _FORGED_CLIENT, "litellm_metadata": {}},
+        {"metadata": _FORGED_CLIENT, "litellm_metadata": _FORGED_CLIENT},
+        {"litellm_params": {"metadata": _FORGED_CLIENT}},
+        {"litellm_params": {"litellm_metadata": _FORGED_CLIENT}},
+    ],
+)
+@pytest.mark.parametrize("route", ["/v1/chat/completions", "/v1/responses"])
+async def test_a_rejected_caller_cannot_choose_the_ip_its_spend_log_records(
+    monkeypatch: pytest.MonkeyPatch, route: str, body: dict[str, object]
+) -> None:
+    _, row_metadata = await _reject_and_read_failure_row(
+        monkeypatch, BudgetExceededError(current_cost=2, max_budget=1), route, {}, {"model": "m", **copy.deepcopy(body)}
+    )
+
+    assert row_metadata["requester_ip_address"] == "10.1.2.3"
+    assert row_metadata.get("user_agent") != "forged/1"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error_kind, expect_invalid_key",
