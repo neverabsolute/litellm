@@ -117,19 +117,26 @@ def _with_client_context(
 ) -> dict[str, object]:
     """Auth gate rejections are raised before `add_litellm_data_to_request` records the
     caller IP and User-Agent, so their failure logs would otherwise carry neither. Any value
-    already there came from the client's body, so the request's own replaces it. The bucket
-    follows the route, since the spend-logs header later creates `litellm_metadata` on the
-    routes whose callbacks read it."""
+    already there came from the client's body, so it is dropped from both buckets, and
+    the request's own is recorded in the route's bucket and in `litellm_metadata` when present,
+    which are the ones the failure spend row and the callbacks read. `litellm_params` is the
+    proxy's own field, so one in the body is dropped."""
     from litellm.proxy.litellm_pre_call_utils import metadata_variable_name_for_request
 
-    key: Final = (
-        "litellm_metadata"
-        if "litellm_metadata" in request_data
-        else metadata_variable_name_for_request(route, request_data)
-    )
-    known: Final = {"requester_ip_address": requester_ip, "user_agent": user_agent}
-    kept: Final = {name: value for name, value in _metadata_bucket(request_data, key).items() if name not in known}
-    return {**request_data, key: {**kept, **{name: value for name, value in known.items() if value}}}
+    client: Final = {"requester_ip_address": requester_ip, "user_agent": user_agent}
+    known: Final = {name: value for name, value in client.items() if value}
+    held: Final = frozenset(key for key in ("metadata", "litellm_metadata") if key in request_data)
+    stamped: Final = (held - {"metadata"}) | {metadata_variable_name_for_request(route, request_data)}
+    return {
+        **{name: value for name, value in request_data.items() if name != "litellm_params"},
+        **{
+            key: {
+                **{name: value for name, value in _metadata_bucket(request_data, key).items() if name not in client},
+                **(known if key in stamped else EMPTY_MAPPING),
+            }
+            for key in held | stamped
+        },
+    }
 
 
 def _metadata_bucket(request_data: Mapping[str, object], key: str) -> Mapping[str, object]:
