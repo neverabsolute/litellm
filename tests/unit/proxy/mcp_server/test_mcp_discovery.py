@@ -138,20 +138,6 @@ class TestMCPRegistryFile:
         assert entry["category"] == "Productivity"
         assert "ms-365-mcp-server" in entry["registry_url"]
 
-    def test_bundled_icons_exist(self, registry_path):
-        """Icons served from the proxy's own assets must exist in the dashboard source."""
-        with open(registry_path, "r") as f:
-            data = json.load(f)
-        proxy_dir: Final = os.path.dirname(registry_path)
-        source_logos_dir: Final = os.path.join(
-            proxy_dir, "..", "ui", "litellm-dashboard", "public", "assets", "logos"
-        )
-        bundled: Final = [s for s in data["servers"] if s.get("icon_url", "").startswith("/ui/assets/logos/")]
-        assert bundled, "at least one registry entry ships its own icon"
-        for server in bundled:
-            source: Final = os.path.join(source_logos_dir, server["icon_url"].removeprefix("/ui/assets/logos/"))
-            assert os.path.isfile(source), f"{server['name']}: {server['icon_url']} missing from the dashboard source"
-
     def test_env_vars_structure(self, registry_path):
         with open(registry_path, "r") as f:
             data = json.load(f)

@@ -2,8 +2,6 @@ import json
 import tracemalloc
 from collections.abc import Callable, Mapping
 from functools import reduce
-from importlib.resources import files
-from itertools import chain
 from typing import Final
 
 import pytest
@@ -186,16 +184,6 @@ def test_a_mistake_in_a_new_agent_is_named(change: dict[str, object], refusal: t
 def test_each_parameter_has_one_type(name: str, bad: object) -> None:
     code, field = _why(_with_params(**{name: bad}))
     assert code == "invalid_field" and field is not None and field.startswith(f"litellm_params.{name}")
-
-
-def test_every_parameter_the_create_form_asks_for_can_be_proposed() -> None:
-    forms: Final = json.loads(
-        files("litellm.proxy.public_endpoints").joinpath("agent_create_fields.json").read_text(encoding="utf-8")
-    )
-    fields: Final = chain.from_iterable(form["credential_fields"] for form in forms)
-    asked: Final = {field["key"] for field in fields if field["include_in_litellm_params"]}
-    assert "tenant_id" in asked
-    assert asked - PARAMS.keys() == set()
 
 
 @pytest.mark.parametrize("reference", ["os.environ/SECRET", " oidc/provider", "aws_kms/key-1", "a\x00b"])

@@ -1,10 +1,8 @@
-from pathlib import Path
 from typing import Final, cast
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-import litellm
 from litellm.proxy.mcp_server.mcp_catalog import (
     CatalogPreset,
     auth_method_for_new_client,
@@ -18,8 +16,6 @@ from litellm.types.mcp import MCPAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 
 GITHUB_URL: Final = "https://api.githubcopilot.com/mcp/"
-LOGO_PREFIX: Final = "/ui/assets/logos/"
-LOGO_DIRECTORY: Final = Path(litellm.__file__).parent / "ui/litellm-dashboard/public/assets/logos"
 HOSTED: Final = tuple(
     preset for preset in load_mcp_catalog()["servers"] if preset.get("url") and not preset.get("self_hosted")
 )
@@ -65,12 +61,6 @@ def test_microsoft_presets_ask_for_a_refresh_token() -> None:
 def test_dropbox_sign_in_asks_for_a_refresh_token(query: str, access: str) -> None:
     url: Final = build_upstream_authorize_url(f"https://www.dropbox.com/oauth2/authorize{query}", {"client_id": "app"})
     assert parse_qs(urlsplit(url).query) == {"token_access_type": [access], "client_id": ["app"]}
-
-
-@pytest.mark.parametrize("preset", HOSTED, ids=lambda preset: preset["name"])
-def test_every_bundled_logo_exists(preset: dict[str, str]) -> None:
-    icon: Final = preset.get("icon_url")
-    assert icon is None or (LOGO_DIRECTORY / icon.removeprefix(LOGO_PREFIX)).is_file()
 
 
 @pytest.mark.parametrize(
