@@ -98,7 +98,7 @@ def _unvalidated(params: Mapping[str, object]) -> frozenset[str]:
 
 
 def chat_model_param_gating(request: NativeCall) -> bool:
-    """Python rejects unsupported chat params or maps them differently with drop_params."""
+    """Python rejects unsupported chat params, maps them differently with drop_params, or omits a temperature."""
     from litellm.exceptions import UnsupportedParamsError
     from litellm.litellm_core_utils.get_supported_openai_params import (
         get_supported_openai_params,  # pyright: ignore[reportUnknownVariableType]  # returns a bare list
@@ -125,6 +125,8 @@ def chat_model_param_gating(request: NativeCall) -> bool:
             config.map_openai_params(dict(params), {}, model, drop_params=False)  # pyright: ignore[reportUnknownMemberType]  # returns a bare dict
         )
     except UnsupportedParamsError:
+        return True
+    if params.get("temperature") is not None and "temperature" not in strict:
         return True
     return strict != _PARAMS.validate_python(
         config.map_openai_params(dict(params), {}, model, drop_params=True)  # pyright: ignore[reportUnknownMemberType]  # returns a bare dict

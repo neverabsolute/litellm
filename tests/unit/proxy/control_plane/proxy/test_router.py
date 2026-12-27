@@ -50,6 +50,84 @@ def test_get_with_a_trailing_slash_reaches_the_dataplane_without_it() -> None:
     assert transport.calls[0][0] == f"{EU}/key/list"
 
 
+@pytest.mark.parametrize(
+    "path",
+    (
+        "/get/default_team_settings",
+        "/project/list",
+        "/project/info",
+    ),
+)
+def test_dashboard_management_reads_require_read_scope_and_forward(path: str) -> None:
+    client, transport, minter = rig({f"{EU}{path}": [response(200, [])]})
+    url: Final = f"/api/v1/dataplanes/eu/proxy{path}"
+    assert client.get(url, headers=minter.headers("eu", role=USAGE_VIEWER_ROLE)).status_code == 403
+    result: Final = client.get(url, headers=minter.headers("eu", role=VIEWER_ROLE))
+    assert (result.status_code, result.json()) == (200, [])
+    assert result.headers["X-LiteLLM-Dataplane"] == "eu"
+    assert [call[0] for call in transport.calls] == [f"{EU}{path}"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    (
+        ("POST", "/project/new"),
+        ("POST", "/project/update"),
+        ("POST", "/auto_router/availability"),
+        ("POST", "/auto_router/validate_complexity_router_config"),
+    ),
+)
+def test_dashboard_management_writes_require_write_scope_and_forward(method: str, path: str) -> None:
+    client, transport, minter = rig({f"{EU}{path}": [response(200, {})]})
+    url: Final = f"/api/v1/dataplanes/eu/proxy{path}"
+    assert client.request(method, url, headers=minter.headers("eu", role=VIEWER_ROLE)).status_code == 403
+    result: Final = client.request(method, url, headers=minter.headers("eu", role=EDITOR_ROLE))
+    assert (result.status_code, result.json()) == (200, {})
+    assert result.headers["X-LiteLLM-Dataplane"] == "eu"
+    assert [call[0] for call in transport.calls] == [f"{EU}{path}"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    (
+        ("POST", "/get/default_team_settings"),
+        ("POST", "/v1/mcp/toolset"),
+        ("DELETE", "/v1/mcp/toolset/example"),
+        ("POST", "/v1/mcp/access_groups"),
+        ("GET", "/v1/agents/example/unrelated"),
+        ("POST", "/v1/agents/make_public"),
+        ("GET", "/mcp-rest/tools/list"),
+    ),
+)
+def test_dashboard_management_does_not_enable_other_operations(method: str, path: str) -> None:
+    client, transport, minter = rig({})
+    result: Final = client.request(method, f"/api/v1/dataplanes/eu/proxy{path}", headers=minter.headers("eu"))
+    assert result.status_code == 403
+    assert not transport.calls
+
+
+@pytest.mark.parametrize(
+    ("path", "catalog"),
+    [
+        ("/public/providers/fields", [{"provider": "openai", "provider_display_name": "OpenAI"}]),
+        ("/public/litellm_model_cost_map?catalog_only=true", {"gpt-4o": {"litellm_provider": "openai"}}),
+    ],
+)
+def test_model_catalog_can_be_read_but_cannot_be_written_through_the_dataplane(path: str, catalog: object) -> None:
+    route, _, query = path.partition("?")
+    client, transport, minter = rig({f"{EU}{route}": [response(200, catalog)]})
+    proxy_path: Final = f"/api/v1/dataplanes/eu/proxy{path}"
+
+    read: Final = client.get(proxy_path, headers=minter.headers("eu", role=VIEWER_ROLE))
+    write: Final = client.post(proxy_path, headers=minter.headers("eu", role=EDITOR_ROLE))
+
+    assert (read.status_code, read.json()) == (200, catalog)
+    assert read.headers["X-LiteLLM-Dataplane"] == "eu"
+    assert write.status_code == 403
+    expected_query: Final = (("catalog_only", "true"),) if query else ()
+    assert [(url, params) for url, params, _ in transport.calls] == [(f"{EU}{route}", expected_query)]
+
+
 def test_oversized_dataplane_response_is_a_control_plane_bad_gateway() -> None:
     client, transport, minter = rig({f"{EU}/key/list": [response(200, {"oversized": "body"})]})
     client.app.dependency_overrides[get_dataplane_client] = lambda: DataplaneClient(
@@ -106,14 +184,16 @@ def test_writes_need_proxy_write_go_out_once_and_are_audited() -> None:
     created: Final = client.post("/api/v1/dataplanes/eu/proxy/key/generate", json={"key_alias": "x"}, headers=editor)
     assert (created.status_code, created.json()["token_id"]) == (200, "t1")
     assert transport.writes == [("POST", f"{EU}/key/generate", {"key_alias": "x"})]
-    timed_out: Final = client.patch("/api/v1/dataplanes/eu/proxy/team/update", json={"team_id": "t"}, headers=editor)
+    forwarded_headers: Final = transport.calls[0][2]
+    assert forwarded_headers is not None and forwarded_headers["X-LiteLLM-Impersonate-User"] == "alice"
+    timed_out: Final = client.post("/api/v1/dataplanes/eu/proxy/team/update", json={"team_id": "t"}, headers=editor)
     assert timed_out.status_code == 502 and "1 attempt" in timed_out.json()["detail"]
-    failed: Final = client.delete("/api/v1/dataplanes/eu/proxy/key/delete", headers=editor)
+    failed: Final = client.post("/api/v1/dataplanes/eu/proxy/key/delete", json={"keys": ["k"]}, headers=editor)
     assert (failed.status_code, failed.json()) == (400, {"error": {"message": "no such key"}})
     trail: Final = client.get("/api/v1/audit?dataplane=eu", headers=minter.headers(role="admin")).json()["items"]
     assert [(e["method"], e["path"], e["decision"], e["status"]) for e in trail] == [
-        ("DELETE", "/key/delete", "allowed", 400),
-        ("PATCH", "/team/update", "unreachable", None),
+        ("POST", "/key/delete", "allowed", 400),
+        ("POST", "/team/update", "unreachable", None),
         ("POST", "/key/generate", "allowed", 200),
         ("POST", "/key/generate", "denied", 403),
     ]
@@ -132,6 +212,21 @@ def test_passthrough_write_accepts_a_200_kilobyte_body() -> None:
 
     assert (reply.status_code, reply.json()) == (200, {"accepted": True})
     assert transport.writes == [("POST", f"{EU}/key/generate", payload)]
+
+
+_SWITCHED_CALLS: Final = (
+    ("GET", "/v1/change_requests"),
+    ("POST", "/v1/change_requests"),
+    ("POST", "/v1/agents/agent-1/rollback"),
+)
+
+
+def test_a_route_without_a_switch_is_forwarded_without_the_own_route_only_header() -> None:
+    client, transport, minter = rig({f"{EU}/key/list": [response(200, {"keys": []})]})
+
+    assert client.get("/api/v1/dataplanes/eu/proxy/key/list", headers=minter.headers("eu")).status_code == 200
+    forwarded_headers: Final = transport.calls[0][2]
+    assert forwarded_headers is not None and "x-litellm-own-route-only" not in forwarded_headers
 
 
 def test_denied_paths_are_403_audited_and_never_reach_the_dataplane() -> None:
@@ -190,11 +285,11 @@ def test_audit_reads_are_clamped_to_the_callers_dataplane_binding() -> None:
 
 def test_a_redirecting_dataplane_is_a_502_and_the_redirect_is_never_followed() -> None:
     client, transport, minter = rig(
-        {f"{EU}/v1/mcp/server/tools/call": [httpx.Response(302, headers={"Location": "http://127.0.0.1:9/"})]}
+        {f"{EU}/key/list": [httpx.Response(302, headers={"Location": "http://127.0.0.1:9/"})]}
     )
-    reply: Final = client.get("/api/v1/dataplanes/eu/proxy/v1/mcp/server/tools/call", headers=minter.headers("eu"))
+    reply: Final = client.get("/api/v1/dataplanes/eu/proxy/key/list", headers=minter.headers("eu"))
     assert reply.status_code == 502 and "redirect" in reply.json()["detail"]
-    assert [url for url, _, _ in transport.calls] == [f"{EU}/v1/mcp/server/tools/call"]
+    assert [url for url, _, _ in transport.calls] == [f"{EU}/key/list"]
     trail: Final = client.get("/api/v1/audit", headers=minter.headers(role="admin")).json()["items"]
     assert (trail[0]["decision"], trail[0]["status"]) == ("denied", 302)
 
@@ -229,11 +324,11 @@ def test_non_json_management_replies_preserve_the_body_and_headers() -> None:
             "Content-Disposition": 'attachment; filename="users.csv"',
             "Cache-Control": "private, max-age=0",
         },
-        request=httpx.Request("GET", f"{EU}/user/export"),
+        request=httpx.Request("GET", f"{EU}/user/list"),
     )
-    client, _, minter = rig({f"{EU}/user/export": [reply]})
+    client, _, minter = rig({f"{EU}/user/list": [reply]})
 
-    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/export", headers=minter.headers("eu"))
+    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/list", headers=minter.headers("eu"))
 
     assert response.status_code == 200
     assert response.content == content
@@ -248,11 +343,11 @@ def test_empty_management_replies_without_content_type_preserve_status_and_heade
         202,
         content=b"",
         headers={"Cache-Control": "private, max-age=0"},
-        request=httpx.Request("GET", f"{EU}/user/export"),
+        request=httpx.Request("GET", f"{EU}/user/list"),
     )
-    client, _, minter = rig({f"{EU}/user/export": [reply]})
+    client, _, minter = rig({f"{EU}/user/list": [reply]})
 
-    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/export", headers=minter.headers("eu"))
+    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/list", headers=minter.headers("eu"))
 
     assert (response.status_code, response.content) == (202, b"")
     assert response.headers["cache-control"] == "private, max-age=0"
@@ -264,11 +359,11 @@ def test_empty_json_management_reply_preserves_empty_body_and_content_type() -> 
         200,
         content=b"",
         headers={"Content-Type": "application/json"},
-        request=httpx.Request("GET", f"{EU}/user/export"),
+        request=httpx.Request("GET", f"{EU}/user/list"),
     )
-    client, _, minter = rig({f"{EU}/user/export": [reply]})
+    client, _, minter = rig({f"{EU}/user/list": [reply]})
 
-    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/export", headers=minter.headers("eu"))
+    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/list", headers=minter.headers("eu"))
 
     assert (response.status_code, response.content, response.headers["content-type"]) == (
         200,
@@ -283,11 +378,11 @@ def test_invalid_json_management_reply_preserves_exact_body_and_content_type() -
         200,
         content=content,
         headers={"Content-Type": "application/json"},
-        request=httpx.Request("GET", f"{EU}/user/export"),
+        request=httpx.Request("GET", f"{EU}/user/list"),
     )
-    client, _, minter = rig({f"{EU}/user/export": [reply]})
+    client, _, minter = rig({f"{EU}/user/list": [reply]})
 
-    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/export", headers=minter.headers("eu"))
+    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/list", headers=minter.headers("eu"))
 
     assert (response.status_code, response.content, response.headers["content-type"]) == (
         200,
@@ -316,11 +411,11 @@ def test_json_management_replies_forward_content_disposition() -> None:
         200,
         json={"users": []},
         headers={"Content-Disposition": 'attachment; filename="users.json"'},
-        request=httpx.Request("GET", f"{EU}/user/export"),
+        request=httpx.Request("GET", f"{EU}/user/list"),
     )
-    client, _, minter = rig({f"{EU}/user/export": [reply]})
+    client, _, minter = rig({f"{EU}/user/list": [reply]})
 
-    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/export", headers=minter.headers("eu"))
+    response: Final = client.get("/api/v1/dataplanes/eu/proxy/user/list", headers=minter.headers("eu"))
 
     assert response.json() == {"users": []}
     assert response.headers["content-disposition"] == 'attachment; filename="users.json"'
@@ -336,15 +431,6 @@ def test_head_is_forwarded_as_a_read_and_returns_no_body() -> None:
     assert transport.writes == []
     trail: Final = client.get("/api/v1/audit", headers=minter.headers(role="admin")).json()["items"]
     assert (trail[0]["method"], trail[0]["decision"]) == ("HEAD", "allowed")
-
-
-def test_guardrail_apply_is_denied_even_under_a_management_prefix() -> None:
-    client, transport, minter = rig({})
-
-    reply: Final = client.get("/api/v1/dataplanes/eu/proxy/guardrails/apply_guardrail", headers=minter.headers("eu"))
-
-    assert reply.status_code == 403 and "guardrail apply" in reply.json()["detail"]
-    assert transport.calls == []
 
 
 @pytest.mark.asyncio

@@ -706,7 +706,7 @@ def _routed_request(
     scope: Final[dict[str, object]] = {  # mutable-ok: ASGI scope literal
         "type": "http",
         "method": "POST",
-        "path": _CHAT,
+        "path": template or _CHAT,
         "headers": [],
         "query_string": query,
         MODEL_GROUP_ALIAS_RESOLVED_SCOPE_KEY: router_aliases_applied,
@@ -771,7 +771,7 @@ async def test_budget_waiver_judges_the_model_request_preparation_serves(
     with patch("litellm.proxy.proxy_server.general_settings", settings):
         skip: Final = await _should_skip_budget_checks(
             request_data={"model": body_model},
-            route=_CHAT,
+            route=request_kwargs.get("template") or _CHAT,
             request=_routed_request(**request_kwargs),
             llm_router=free_and_paid_router,
             valid_token=UserAPIKeyAuth(token="t", **token_fields),

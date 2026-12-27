@@ -17,6 +17,7 @@ interface ChatRequestOptions {
   signal: AbortSignal;
   messages: Pick<ChatMessage, "role" | "content" | "attachments" | "generatedImages" | "imageGeneration">[];
   previousResponseId?: string | null;
+  resendHistory?: () => ChatRequestOptions["messages"];
   background?: boolean;
   research?: boolean;
   onResponseId: (id: string | null) => void;
@@ -48,6 +49,7 @@ export async function runChatRequest(
     signal,
     messages,
     previousResponseId,
+    resendHistory,
     background = false,
     research = false,
     onResponseId,
@@ -106,6 +108,7 @@ export async function runChatRequest(
           }
         : undefined,
       research ? { instructions: RESEARCH_INSTRUCTIONS } : undefined,
+      resendHistory && (() => toResponsesMessages(resendHistory())),
     );
     signal.throwIfAborted();
   } catch (error: unknown) {

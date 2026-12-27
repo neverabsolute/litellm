@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslation } from "react-i18next";
-import { useTerminology } from "@/contexts/TerminologyContext";
+import type { TFunction } from "i18next";
 import { useUISettings } from "@/app/(dashboard)/hooks/uiSettings/useUISettings";
 import { useUpdateUISettings } from "@/app/(dashboard)/hooks/uiSettings/useUpdateUISettings";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { uiHref } from "@/utils/uiHref";
-import { relativeTimeOptions } from "@/components/shared/date_range_presets";
+import { getUsageTimeRangeOption, relativeTimeOptions } from "@/components/shared/date_range_presets";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import PageVisibilitySettings from "./PageVisibilitySettings";
@@ -56,9 +56,14 @@ function SettingRow({
   );
 }
 
+function moyaiStatusLabel(t: TFunction, isEnabled: boolean, url: string | null): string {
+  if (!isEnabled) return t("adminPanel.uiSettings.moyai.disabled");
+  if (url) return t("adminPanel.uiSettings.moyai.connectedTo", { url });
+  return t("adminPanel.uiSettings.moyai.notConnected");
+}
+
 export default function UISettings() {
   const { t } = useTranslation();
-  const term = useTerminology();
   const { accessToken } = useAuthorized();
   const { data, isLoading, isError, error } = useUISettings();
   const { mutate: updateSettings, isPending: isUpdating, error: updateError } = useUpdateUISettings(accessToken);
@@ -68,19 +73,23 @@ export default function UISettings() {
   const disableTeamAdminDeleteProperty = schema?.properties?.disable_team_admin_delete_team_user;
   const forwardClientHeadersProperty = schema?.properties?.forward_client_headers_to_llm_api;
   const forwardLLMProviderAuthHeadersProperty = schema?.properties?.forward_llm_provider_auth_headers;
-  const enableProjectsUIProperty = schema?.properties?.enable_projects_ui;
   const enableChatUIProperty = schema?.properties?.enable_chat_ui;
+  const enableMoyaiUIProperty = schema?.properties?.enable_moyai_ui;
   const enabledPagesProperty = schema?.properties?.enabled_ui_pages_internal_users;
   const scopeUserSearchProperty = schema?.properties?.scope_user_search_to_org;
   const disableCustomApiKeysProperty = schema?.properties?.disable_custom_api_keys;
+  const uiThemeImageUploadsProperty = schema?.properties?.enable_ui_theme_image_uploads;
+  const uiThemeImageUploadsConfigOwned = data?.source?.enable_ui_theme_image_uploads === "config";
   const values = data?.values ?? {};
-  const usageRange =
-    relativeTimeOptions.find((option) => option.settingValue === values.usage_default_time_range)?.settingValue ??
-    "last_7_days";
+  const usageRange = getUsageTimeRangeOption(values.usage_default_time_range).settingValue;
   const usageRangeConfigOwned = data?.source?.usage_default_time_range === "config";
   const ariaConfigOwned = data?.source?.disable_aria === "config";
   const ariaAccessConfigOwned = data?.source?.aria_internal_user_access === "config";
+  const blogPostsConfigOwned = data?.source?.disable_blog_posts === "config";
   const moyaiUrl = (values.moyai_url as string | undefined) ?? null;
+  const isMoyaiEnabled = values.enable_moyai_ui !== false;
+  const moyaiConfigOwned = data?.source?.enable_moyai_ui === "config";
+  const moyaiStatus = moyaiStatusLabel(t, isMoyaiEnabled, moyaiUrl);
   const isDisabledForInternalUsers = Boolean(values.disable_model_add_for_internal_users);
   const isDisabledTeamAdminDeleteTeamUser = Boolean(values.disable_team_admin_delete_team_user);
 
@@ -151,9 +160,9 @@ export default function UISettings() {
     );
   };
 
-  const handleToggleEnableProjectsUI = (checked: boolean) => {
+  const handleToggleEnableChatUI = (checked: boolean) => {
     updateSettings(
-      { enable_projects_ui: checked },
+      { enable_chat_ui: checked },
       {
         onSuccess: () => {
           toast.success(t("adminPanel.uiSettings.toasts.updatedRefreshing"));
@@ -166,13 +175,12 @@ export default function UISettings() {
     );
   };
 
-  const handleToggleEnableChatUI = (checked: boolean) => {
+  const handleToggleEnableMoyaiUI = (checked: boolean) => {
     updateSettings(
-      { enable_chat_ui: checked },
+      { enable_moyai_ui: checked },
       {
         onSuccess: () => {
-          toast.success(t("adminPanel.uiSettings.toasts.updatedRefreshing"));
-          setTimeout(() => window.location.reload(), 1000);
+          toast.success(t("adminPanel.uiSettings.toasts.updated"));
         },
         onError: (error) => {
           toast.fromError(error);
@@ -198,6 +206,20 @@ export default function UISettings() {
   const handleDisconnectMoyai = () => {
     updateSettings(
       { moyai_url: null },
+      {
+        onSuccess: () => {
+          toast.success(t("adminPanel.uiSettings.toasts.updated"));
+        },
+        onError: (error) => {
+          toast.fromError(error);
+        },
+      },
+    );
+  };
+
+  const handleToggleUiThemeImageUploads = (checked: boolean) => {
+    updateSettings(
+      { enable_ui_theme_image_uploads: checked },
       {
         onSuccess: () => {
           toast.success(t("adminPanel.uiSettings.toasts.updated"));
@@ -355,6 +377,29 @@ export default function UISettings() {
                 </p>
               )}
             </div>
+            <div className="space-y-2">
+              <SettingRow
+                checked={values.disable_blog_posts === true}
+                disabled={isUpdating || blogPostsConfigOwned}
+                onCheckedChange={(checked) =>
+                  updateSettings(
+                    { disable_blog_posts: checked },
+                    {
+                      onSuccess: () => toast.success(t("adminPanel.uiSettings.toasts.updated")),
+                      onError: (error) => toast.fromError(error),
+                    },
+                  )
+                }
+                ariaLabel={t("adminPanel.uiSettings.settings.disableBlogPosts.label")}
+                label={t("adminPanel.uiSettings.settings.disableBlogPosts.label")}
+                description={t("adminPanel.uiSettings.settings.disableBlogPosts.description")}
+              />
+              {blogPostsConfigOwned && (
+                <p className="text-sm text-muted-foreground">
+                  {t("adminPanel.uiSettings.settings.disableBlogPosts.managedByConfig")}
+                </p>
+              )}
+            </div>
             <SettingRow
               checked={isDisabledForInternalUsers}
               disabled={isUpdating}
@@ -402,20 +447,6 @@ export default function UISettings() {
                 t("adminPanel.uiSettings.settings.forwardLLMProviderAuthHeaders.description")
               }
             />
-            {enableProjectsUIProperty && (
-              <SettingRow
-                checked={Boolean(values.enable_projects_ui)}
-                disabled={isUpdating}
-                onCheckedChange={handleToggleEnableProjectsUI}
-                ariaLabel={
-                  enableProjectsUIProperty.description ?? t("adminPanel.uiSettings.settings.enableProjects.ariaLabel")
-                }
-                label={t("adminPanel.uiSettings.settings.enableProjects.label")}
-                description={
-                  enableProjectsUIProperty.description ?? t("adminPanel.uiSettings.settings.enableProjects.description")
-                }
-              />
-            )}
             <SettingRow
               checked={Boolean(values.enable_chat_ui)}
               disabled={isUpdating}
@@ -426,6 +457,23 @@ export default function UISettings() {
                 enableChatUIProperty?.description ?? t("adminPanel.uiSettings.settings.enableChat.description")
               }
             />
+            <div className="space-y-1">
+              <SettingRow
+                checked={isMoyaiEnabled}
+                disabled={isUpdating || moyaiConfigOwned}
+                onCheckedChange={handleToggleEnableMoyaiUI}
+                ariaLabel={t("adminPanel.uiSettings.settings.enableMoyai.ariaLabel")}
+                label={t("adminPanel.uiSettings.settings.enableMoyai.label")}
+                description={
+                  enableMoyaiUIProperty?.description ?? t("adminPanel.uiSettings.settings.enableMoyai.description")
+                }
+              />
+              {moyaiConfigOwned && (
+                <p className="ml-11 text-sm text-muted-foreground">
+                  {t("adminPanel.uiSettings.settings.enableMoyai.managedByConfig")}
+                </p>
+              )}
+            </div>
 
             <BackgroundChatSettings />
 
@@ -433,17 +481,14 @@ export default function UISettings() {
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">{productNames.moyai}</p>
-                <p className="text-sm text-muted-foreground">
-                  {moyaiUrl
-                    ? t("adminPanel.uiSettings.moyai.connectedTo", { url: moyaiUrl })
-                    : t("adminPanel.uiSettings.moyai.notConnected")}
-                </p>
+                <p className="text-sm text-muted-foreground">{moyaiStatus}</p>
               </div>
-              {moyaiUrl ? (
+              {moyaiUrl && (
                 <Button variant="outline" size="sm" disabled={isUpdating} onClick={handleDisconnectMoyai}>
                   {t("adminPanel.uiSettings.moyai.disconnect")}
                 </Button>
-              ) : (
+              )}
+              {!moyaiUrl && isMoyaiEnabled && (
                 <a href={uiHref("moyai")} className="text-sm text-primary underline underline-offset-4">
                   {t("adminPanel.uiSettings.moyai.connectLink")}
                 </a>
@@ -479,6 +524,29 @@ export default function UISettings() {
                 t("adminPanel.uiSettings.settings.disableCustomApiKeys.description")
               }
             />
+
+            <Separator />
+            <SettingRow
+              checked={Boolean(values.enable_ui_theme_image_uploads)}
+              disabled={isUpdating || uiThemeImageUploadsConfigOwned}
+              onCheckedChange={handleToggleUiThemeImageUploads}
+              ariaLabel={t("adminPanel.uiSettings.settings.uiThemeImageUploads.label")}
+              label={t("adminPanel.uiSettings.settings.uiThemeImageUploads.label")}
+              description={
+                uiThemeImageUploadsProperty?.description ??
+                t("adminPanel.uiSettings.settings.uiThemeImageUploads.description")
+              }
+            />
+            {uiThemeImageUploadsConfigOwned && (
+              <p className="ml-8 text-sm text-muted-foreground">
+                {t("adminPanel.uiSettings.settings.uiThemeImageUploads.managedByConfig")}
+              </p>
+            )}
+            {Boolean(values.enable_ui_theme_image_uploads) && data?.ui_theme_image_uploads_available === false && (
+              <p className="ml-8 text-sm text-muted-foreground">
+                {t("adminPanel.uiSettings.settings.uiThemeImageUploads.unavailable")}
+              </p>
+            )}
 
             <Separator />
             <PageVisibilitySettings

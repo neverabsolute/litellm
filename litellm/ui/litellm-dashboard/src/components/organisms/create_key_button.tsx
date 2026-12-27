@@ -3,12 +3,14 @@ import { useTerminology } from "@/contexts/TerminologyContext";
 import { keyKeys } from "@/app/(dashboard)/hooks/keys/useKeys";
 import { useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
 import { useProjects } from "@/app/(dashboard)/hooks/projects/useProjects";
+import { useControlPlane } from "@/contexts/ControlPlaneContext";
+import { ControlPlaneActionTooltip } from "@/components/ControlPlaneShared";
 import { useTags } from "@/app/(dashboard)/hooks/tags/useTags";
 import { useUISettings } from "@/app/(dashboard)/hooks/uiSettings/useUISettings";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+import { useRefreshCurrentUser } from "@/app/(dashboard)/hooks/currentUser/useCurrentUser";
 import useCan from "@/app/(dashboard)/hooks/useCan";
 import { parseTeamAdminEditableFields } from "@/components/team/teamAdminEditAccess";
-import { formatNumberWithCommas } from "@/utils/dataUtils";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
@@ -26,12 +28,12 @@ import { PaginatedSearchSelect } from "@/components/shared/PaginatedSearchSelect
 import { SearchSelect, type SearchSelectOption } from "@/components/shared/SearchSelect";
 import { TagsInput } from "@/components/common_components/TagsInput";
 import { ChevronDown, Info } from "lucide-react";
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { type Control, useForm, useWatch } from "react-hook-form";
+import React, { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type Control, useWatch } from "react-hook-form";
+import { useZodForm } from "@/lib/forms/useZodForm";
 import { isProxyAdminRole, rolesWithWriteAccess } from "../../utils/roles";
-import { ipEntriesError } from "@/utils/ipAddress";
 import BudgetDurationDropdown from "../common_components/budget_duration_dropdown";
-import SchemaFormFields from "../common_components/check_openapi_schema";
+import SchemaFormFields, { type OpenAPIFieldValidation } from "../common_components/check_openapi_schema";
 import KeyLifecycleSettings from "../common_components/KeyLifecycleSettings";
 import ModelAliasManager from "../common_components/ModelAliasManager";
 import { StorePromptsMetadataToggle } from "../common_components/StorePromptsToggle";
@@ -65,6 +67,11 @@ import { BudgetFallbacksEditor } from "../key_team_helpers/BudgetFallbacksEditor
 import { END_USER_BUDGET_HINT, EndUserBudgetSelect } from "../key_team_helpers/EndUserBudgetSelect";
 import { BudgetWindowEntry, BudgetWindowsEditor } from "../key_team_helpers/BudgetWindowsEditor";
 import { ModelMaxBudget, ModelMaxBudgetEditor } from "../key_team_helpers/ModelMaxBudgetEditor";
+import {
+  ModelRateLimitEditor,
+  ModelRateLimitEntry,
+  perModelLimitOptions,
+} from "../key_team_helpers/ModelRateLimitEditor";
 import { TagRateLimitEditor, TagRateLimitEntry } from "../key_team_helpers/TagRateLimitEditor";
 import {
   excludeProxyWideSentinel,
@@ -86,13 +93,17 @@ import CreatedKeyDisplay from "../shared/CreatedKeyDisplay";
 import NumericalInput from "../shared/numerical_input";
 import {
   administersTeam,
+  canCreateKeyInTeam,
   anotherUserScope,
   effectiveKeyOwner,
   isTeamMemberOwner,
+  keyOwnerOption,
   teamMemberOwnerOptions,
   teamMemberOwnerPlaceholder,
 } from "./createKeyOwnerAccess";
 import { buildKeyCreatePayload, type KeyCreateInput } from "./createKeyPayload";
+import { keyCreateDefaults } from "./key-create-form/mapper";
+import { createKeySchema } from "./key-create-form/schema";
 import { simplifyKeyGenerateError } from "./utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -104,12 +115,14 @@ const GENERATE_KEY_EXCLUDED_FIELDS = [
   "duration",
   "metadata",
   "tags",
-  "guardrails",
+  "allowed_ips",
   "max_budget",
+  "model_max_budget",
   "budget_duration",
   "tpm_limit",
   "rpm_limit",
   "tpd_limit",
+  "send_invite_email",
 ];
 const GENERATE_KEY_EXCLUDED_FIELDS_WITH_KEY = [...GENERATE_KEY_EXCLUDED_FIELDS, "key"];
 
@@ -125,6 +138,40 @@ const SECTION_HEADER_CLASS = "group/section flex w-full items-center justify-bet
 const SECTION_CHEVRON_CLASS =
   "size-5 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]/section:rotate-180";
 
+function FormGroup({
+  title,
+  revealSignal,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  revealSignal: number | false;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [seenSignal, setSeenSignal] = useState(revealSignal);
+  if (revealSignal !== seenSignal) {
+    setSeenSignal(revealSignal);
+    if (revealSignal !== false) setOpen(true);
+  }
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="mt-4 mb-4 overflow-hidden rounded-lg border">
+      <CollapsibleTrigger className={SECTION_HEADER_CLASS}>
+        <b>{title}</b>
+        <ChevronDown className={SECTION_CHEVRON_CLASS} />
+      </CollapsibleTrigger>
+      <CollapsibleContent keepMounted className="px-4 pb-3">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+const ADVANCED_BUDGET_FIELDS = [KEY_MAX_BUDGET_ALERT_EMAILS_KEY, "end_user_budget_id"];
+const BUDGET_FIELDS = ["max_budget", "budget_duration", ...ADVANCED_BUDGET_FIELDS];
+const RATE_LIMIT_FIELDS = ["tpm_limit", "rpm_limit", "tpd_limit"];
+
 type FieldWrite = (value: unknown) => void;
 
 const MountedBudgetAlertEmailsEditor = (props: {
@@ -135,17 +182,6 @@ const MountedBudgetAlertEmailsEditor = (props: {
   useMountedName(KEY_MAX_BUDGET_ALERT_EMAILS_KEY);
   return <BudgetAlertEmailsEditor {...props} name={KEY_MAX_BUDGET_ALERT_EMAILS_KEY} />;
 };
-
-const isBlank = (value: unknown): boolean => value === undefined || value === null || value === "";
-
-const requiredRule = (required: boolean, message: string) => ({
-  validate: (value: unknown) => (required && isBlank(value) ? message : true),
-});
-
-const ceilingRule = (ceiling: number | null | undefined, message: (limit: number) => string) => ({
-  validate: (value: unknown) =>
-    value && ceiling !== null && ceiling !== undefined && (value as number) > ceiling ? message(ceiling) : true,
-});
 
 /**
  * Interface for pre-filling the create key form from URL parameters
@@ -165,12 +201,6 @@ interface CreateKeyProps {
   addKey: (data: any) => void;
   autoOpenCreate?: boolean;
   prefillData?: CreateKeyPrefillData;
-}
-
-interface User {
-  user_id: string;
-  user_email: string | null;
-  role?: string;
 }
 
 export const fetchTeamModels = async (
@@ -233,39 +263,49 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
     label: term(t(option.label)),
     hint: term(t(option.hint)),
   }));
-  const canViewPrompts = useCan("viewPrompts");
+  const controlPlane = useControlPlane();
+  const canViewPrompts = useCan("viewPrompts") && !controlPlane;
   const { data: organizations, isLoading: isOrganizationsLoading } = useOrganizations();
   const { data: projects, isLoading: isProjectsLoading } = useProjects();
   const { data: uiSettingsData } = useUISettings();
   const { data: tagsData } = useTags();
-  const enableProjectsUI = Boolean(uiSettingsData?.values?.enable_projects_ui);
   const disableCustomApiKeys = Boolean(uiSettingsData?.values?.disable_custom_api_keys);
   const tagOptions = tagsData ? Object.values(tagsData).map((tag) => ({ value: tag.name, label: tag.name })) : [];
   const queryClient = useQueryClient();
-  const [formDefaults] = useState<MountedFormValues>(() => ({
-    team_id: team ? team.team_id : null,
-    key_type: "llm_api",
-    tpm_limit_type: null,
-    rpm_limit_type: null,
-    duration: "",
-  }));
-  const form = useForm<MountedFormValues>({
+  const initialTeam = team && canCreateKeyInTeam(team, { userRole, userId: userID }) ? team : null;
+  const [formDefaults] = useState(() => keyCreateDefaults(initialTeam?.team_id ?? null));
+  const [requestedKeyOwner, setKeyOwner] = useState("you");
+  const teamAdminEditableFields = parseTeamAdminEditableFields(uiSettingsData?.values);
+  const keyOwnerViewer = { userRole, userId: userID, teamAdminEditableFields, teams };
+  const ownerScope = anotherUserScope(keyOwnerViewer);
+  const keyOwner = effectiveKeyOwner(requestedKeyOwner, ownerScope);
+  const ownerLimitedToTeamMembers = keyOwner === "another_user" && ownerScope === "team_members";
+  const ownerRequiresTeam = keyOwner === "service_account" || ownerLimitedToTeamMembers;
+  const registry = useMountRegistry();
+  const [advancedFields, setAdvancedFields] = useState<readonly OpenAPIFieldValidation[]>([]);
+  const schema = useMemo(() => {
+    const validationContext = { keyOwner, ownerRequiresTeam, ownerLimitedToTeamMembers, team, advancedFields };
+    return createKeySchema(registry, validationContext, t);
+  }, [registry, keyOwner, ownerRequiresTeam, ownerLimitedToTeamMembers, team, advancedFields, t]);
+  const form = useZodForm(schema, {
     mode: "onChange",
     shouldUnregister: false,
     defaultValues: formDefaults,
   });
-  const registry = useMountRegistry();
   const mountedForm = useMemo(() => ({ control: form.control, registry }), [form.control, registry]);
   const [isModalVisible, setIsModalVisible] = useState(false);
+  const refreshCurrentUser = useRefreshCurrentUser();
+  useEffect(() => {
+    if (isModalVisible) void refreshCurrentUser();
+  }, [isModalVisible, refreshCurrentUser]);
   const [apiKey, setApiKey] = useState(null);
   const [userModels, setUserModels] = useState<string[]>([]);
   const [modelsToPick, setModelsToPick] = useState<string[]>([]);
-  const [requestedKeyOwner, setKeyOwner] = useState("you");
   const [hasPrefilled, setHasPrefilled] = useState(false);
   const [pendingPrefillModels, setPendingPrefillModels] = useState<string[] | null>(null);
   const [promptsList, setPromptsList] = useState<string[]>([]);
   const [loggingSettings, setLoggingSettings] = useState<any[]>([]);
-  const [selectedCreateKeyTeam, setSelectedCreateKeyTeam] = useState<Team | null>(team);
+  const [selectedCreateKeyTeam, setSelectedCreateKeyTeam] = useState<Team | null>(initialTeam);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [isCreateUserModalVisible, setIsCreateUserModalVisible] = useState(false);
@@ -283,17 +323,31 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const [budgetLimits, setBudgetLimits] = useState<BudgetWindowEntry[]>([]);
   const [modelMaxBudget, setModelMaxBudget] = useState<ModelMaxBudget>({});
   const [tagRateLimits, setTagRateLimits] = useState<TagRateLimitEntry[]>([]);
+  const [modelRateLimits, setModelRateLimits] = useState<ModelRateLimitEntry[]>([]);
   const [budgetFallbacks, setBudgetFallbacks] = useState<Record<string, string[]>>({});
   const [budgetFallbacksKey, setBudgetFallbacksKey] = useState<number>(0);
   const [routerSettingsKey, setRouterSettingsKey] = useState<number>(0);
   const selectedModels: string[] = (useWatch({ control: form.control, name: "models" }) as string[] | undefined) ?? [];
-  const teamAdminEditableFields = parseTeamAdminEditableFields(uiSettingsData?.values);
-  const keyOwnerViewer = { userRole, userId: userID, teamAdminEditableFields, teams };
-  const ownerScope = anotherUserScope(keyOwnerViewer);
-  const keyOwner = effectiveKeyOwner(requestedKeyOwner, ownerScope);
-  const ownerLimitedToTeamMembers = keyOwner === "another_user" && ownerScope === "team_members";
+  const canCreateInAnyTeam = isProxyAdminRole(userRole ?? "") && !ownerLimitedToTeamMembers;
+  const filterTeam = useCallback(
+    (candidate: Team, owner: string = keyOwner) =>
+      owner === "another_user" && ownerScope === "team_members"
+        ? administersTeam(candidate, userID)
+        : canCreateKeyInTeam(candidate, { userRole, userId: userID }, owner),
+    [keyOwner, ownerScope, userID, userRole],
+  );
+  const eligibleProjects = useMemo(() => {
+    if (canCreateInAnyTeam) return projects;
+    return projects?.filter((project) => {
+      if (project.team_id == null) return true;
+      const projectTeam =
+        selectedCreateKeyTeam?.team_id === project.team_id
+          ? selectedCreateKeyTeam
+          : teams?.find((candidate) => candidate.team_id === project.team_id);
+      return projectTeam != null && filterTeam(projectTeam);
+    });
+  }, [projects, teams, selectedCreateKeyTeam, filterTeam, canCreateInAnyTeam]);
   const memberOwnerOptions = teamMemberOwnerOptions(selectedCreateKeyTeam, userID);
-  const ownerRequiresTeam = keyOwner === "service_account" || ownerLimitedToTeamMembers;
   const handleCancel = () => {
     setIsModalVisible(false);
     setApiKey(null);
@@ -311,6 +365,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
     setSelectedProjectId(null);
     setBudgetLimits([]);
     setTagRateLimits([]);
+    setModelRateLimits([]);
     setBudgetFallbacks({});
     setBudgetFallbacksKey((k) => k + 1);
   };
@@ -362,6 +417,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   useEffect(() => {
     if (autoOpenCreate && !hasPrefilled && teams && userRole && rolesWithWriteAccess.includes(userRole)) {
       // Open the modal
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Apply URL prefills when authorization and teams load.
       setIsModalVisible(true);
       setHasPrefilled(true);
 
@@ -374,7 +430,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
         // Set team - find the team by ID and set it (only if team exists in user's teams)
         if (prefillData.team_id) {
           const selectedTeam = teams?.find((t) => t.team_id === prefillData.team_id) || null;
-          if (selectedTeam) {
+          if (selectedTeam && filterTeam(selectedTeam, prefillData.owned_by)) {
             setSelectedCreateKeyTeam(selectedTeam);
             form.setValue("team_id", prefillData.team_id);
           }
@@ -398,13 +454,15 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
         }
       }
     }
-  }, [autoOpenCreate, prefillData, teams, hasPrefilled, form, userRole]);
+  }, [autoOpenCreate, prefillData, teams, hasPrefilled, form, userRole, filterTeam]);
 
   // Check if team selection is required
   const isTeamSelectionRequired = modelsToPick.includes("no-default-models");
   const isFormDisabled = isTeamSelectionRequired && !selectedCreateKeyTeam;
+  const ownerUnavailable = Boolean(controlPlane && keyOwner === "service_account");
 
   const handleCreate = async (formValues: MountedFormValues) => {
+    if (ownerUnavailable) return;
     try {
       const input: KeyCreateInput = {
         formValues,
@@ -420,6 +478,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
         budgetLimits,
         modelMaxBudget,
         tagRateLimits,
+        modelRateLimits,
         budgetFallbacks,
       };
       const built = buildKeyCreatePayload(input);
@@ -452,6 +511,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       form.reset(formDefaults);
       setBudgetLimits([]);
       setTagRateLimits([]);
+      setModelRateLimits([]);
       setBudgetFallbacks({});
       setBudgetFallbacksKey((k) => k + 1);
       localStorage.removeItem("userData" + userID);
@@ -460,6 +520,10 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       toast.fromError(simplifiedError);
     }
   };
+
+  const { errors: formErrors, submitCount } = form.formState;
+  const revealSignalFor = (fields: readonly string[]) =>
+    fields.some((field) => field in formErrors) ? submitCount : false;
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) =>
     void form.handleSubmit(() => {
@@ -486,6 +550,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       // When a project is selected, use the project's models
       const project = projects?.find((p) => p.project_id === selectedProjectId);
       const projectModels = project?.models ?? [];
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Sync project model options when the project query resolves.
       setModelsToPick(projectModels);
       form.setValue("models", []);
       return;
@@ -518,22 +583,36 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
     if (validModels.length > 0) {
       form.setValue("models", validModels);
     }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Consume pending prefills after model options load.
     setPendingPrefillModels(null);
   }, [pendingPrefillModels, modelsToPick, form]);
 
   // Sync team when project is selected but teams loaded later (race condition)
   useEffect(() => {
-    if (!selectedProjectId || !teams) return;
-    const project = projects?.find((p) => p.project_id === selectedProjectId);
+    if (!selectedProjectId || !teams || !eligibleProjects) return;
+    const project = eligibleProjects.find((p) => p.project_id === selectedProjectId);
+    if (!project) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear stale selections after available projects change.
+      setSelectedProjectId(null);
+      form.setValue("project_id", null);
+      return;
+    }
     if (!project?.team_id) return;
     // If team is already set correctly, skip
     if (selectedCreateKeyTeam?.team_id === project.team_id) return;
     const projectTeam = teams.find((t) => t.team_id === project.team_id) || null;
-    if (projectTeam) {
-      setSelectedCreateKeyTeam(projectTeam);
-      form.setValue("team_id", projectTeam.team_id);
-    }
-  }, [teams, selectedProjectId, projects]);
+    const eligibleProjectTeam = projectTeam && filterTeam(projectTeam) ? projectTeam : null;
+    setSelectedCreateKeyTeam(eligibleProjectTeam);
+    form.setValue("team_id", eligibleProjectTeam?.team_id ?? (canCreateInAnyTeam ? project.team_id : null));
+  }, [
+    teams,
+    selectedProjectId,
+    eligibleProjects,
+    filterTeam,
+    selectedCreateKeyTeam?.team_id,
+    form,
+    canCreateInAnyTeam,
+  ]);
 
   // Add a callback function to handle user creation
   const handleUserCreated = (userId: string) => {
@@ -562,13 +641,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       const response = await userFilterUICall(accessToken, params);
       if (!isLatestSearch()) return;
 
-      const data: User[] = response;
-      const options: SearchSelectOption[] = data.map((user) => ({
-        label: user.user_email ? `${user.user_email} (${user.user_id})` : user.user_id,
-        value: user.user_id,
-      }));
-
-      setUserOptions(options);
+      setUserOptions(response.map(keyOwnerOption));
     } catch (error) {
       console.error("Error fetching users:", error);
       if (isLatestSearch()) toast.fromError(t("createKey.toasts.userSearchFailed"));
@@ -603,8 +676,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
 
   const changeKeyOwner = (owner: string) => {
     setKeyOwner(owner);
-    const limitsOwnerToTeamMembers = owner === "another_user" && ownerScope === "team_members";
-    if (limitsOwnerToTeamMembers && selectedCreateKeyTeam && !administersTeam(selectedCreateKeyTeam, userID)) {
+    if (selectedCreateKeyTeam && !filterTeam(selectedCreateKeyTeam, owner)) {
       selectTeam(null);
       form.setValue("team_id", null);
     }
@@ -619,6 +691,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   }, [ownerLimitedToTeamMembers, selectedCreateKeyTeam, userID, form]);
 
   const changeProject = (write: FieldWrite) => (projectId: string | null) => {
+    if (projectId && !eligibleProjects?.some((project) => project.project_id === projectId)) return;
     write(projectId);
     if (!projectId) {
       setSelectedProjectId(null);
@@ -670,7 +743,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       name="user_id"
       className="mt-4"
       required
-      rules={requiredRule(keyOwner === "another_user", t("createKey.userId.required"))}
     >
       {(control) =>
         ownerLimitedToTeamMembers ? (
@@ -710,6 +782,29 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       }
     </MountedFormField>
   );
+  const ownerEmailField = (keyOwner === "you" || keyOwner === "another_user") && (
+    <MountedFormField
+      label={
+        <span>
+          {t("createKey.sendInviteEmail.label")}{" "}
+          <SimpleTooltip content={t("createKey.sendInviteEmail.tooltip")}>
+            <Info className="ml-1 inline size-3.5 align-text-bottom" />
+          </SimpleTooltip>
+        </span>
+      }
+      name="send_invite_email"
+      className="mt-4"
+    >
+      {(control) => (
+        <Switch
+          id={control.id}
+          checked={control.value === true}
+          onCheckedChange={control.onChange}
+          aria-describedby={control["aria-describedby"]}
+        />
+      )}
+    </MountedFormField>
+  );
 
   return (
     <div>
@@ -746,10 +841,12 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                       <RadioGroupItem value="you" />
                       {t("createKey.owner.you")}
                     </label>
-                    <label className={KEY_OWNER_LABEL_CLASS}>
-                      <RadioGroupItem value="service_account" />
-                      {t("createKey.owner.serviceAccount")}
-                    </label>
+                    <ControlPlaneActionTooltip reason={controlPlane ? t("controlPlane.actionUnavailable") : undefined}>
+                      <label className={KEY_OWNER_LABEL_CLASS}>
+                        <RadioGroupItem value="service_account" disabled={Boolean(controlPlane)} />
+                        {t("createKey.owner.serviceAccount")}
+                      </label>
+                    </ControlPlaneActionTooltip>
                     {ownerScope !== "none" && (
                       <label className={KEY_OWNER_LABEL_CLASS}>
                         <RadioGroupItem value="another_user" />
@@ -760,6 +857,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                 </Field>
 
                 {!ownerLimitedToTeamMembers && ownerField}
+                {!ownerLimitedToTeamMembers && ownerEmailField}
                 <MountedFormField
                   label={
                     <span>
@@ -795,12 +893,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                   name="team_id"
                   className="mt-4"
                   required={ownerRequiresTeam}
-                  rules={requiredRule(
-                    ownerRequiresTeam,
-                    ownerLimitedToTeamMembers
-                      ? t("createKey.team.requiredMemberTeam")
-                      : t("createKey.team.requiredServiceAccount"),
-                  )}
                   help={teamFieldHelp}
                 >
                   {(control) => (
@@ -811,36 +903,35 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                       disabled={selectedProjectId !== null}
                       organizationId={selectedOrganizationId}
                       onTeamSelect={selectTeam}
-                      filterTeam={ownerLimitedToTeamMembers ? (team) => administersTeam(team, userID) : undefined}
+                      filterTeam={filterTeam}
                     />
                   )}
                 </MountedFormField>
                 {ownerLimitedToTeamMembers && ownerField}
-                {enableProjectsUI && (
-                  <MountedFormField
-                    label={
-                      <span>
-                        {t("createKey.project.label")}{" "}
-                        <SimpleTooltip content={t("createKey.project.tooltip")}>
-                          <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                        </SimpleTooltip>
-                      </span>
-                    }
-                    name="project_id"
-                    className="mt-4"
-                  >
-                    {(control) => (
-                      <ProjectDropdown
-                        id={control.id}
-                        value={typeof control.value === "string" ? control.value : null}
-                        projects={projects}
-                        teamId={selectedCreateKeyTeam?.team_id}
-                        loading={isProjectsLoading || !teams}
-                        onChange={changeProject(control.onChange)}
-                      />
-                    )}
-                  </MountedFormField>
-                )}
+                {ownerLimitedToTeamMembers && ownerEmailField}
+                <MountedFormField
+                  label={
+                    <span>
+                      {t("createKey.project.label")}{" "}
+                      <SimpleTooltip content={t("createKey.project.tooltip")}>
+                        <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                      </SimpleTooltip>
+                    </span>
+                  }
+                  name="project_id"
+                  className="mt-4"
+                >
+                  {(control) => (
+                    <ProjectDropdown
+                      id={control.id}
+                      value={typeof control.value === "string" ? control.value : null}
+                      projects={eligibleProjects}
+                      teamId={selectedCreateKeyTeam?.team_id}
+                      loading={isProjectsLoading || !teams}
+                      onChange={changeProject(control.onChange)}
+                    />
+                  )}
+                </MountedFormField>
               </div>
 
               {/* Show message when team selection is required */}
@@ -873,15 +964,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                     }
                     name="key_alias"
                     required
-                    rules={requiredRule(
-                      true,
-                      t("createKey.keyName.required", {
-                        name:
-                          keyOwner === "you"
-                            ? t("createKey.keyName.requiredNames.keyName")
-                            : t("createKey.keyName.requiredNames.serviceAccountId"),
-                      }),
-                    )}
                     help={t("createKey.keyName.help")}
                   >
                     {(control) => <Input {...control} value={(control.value as string | undefined) ?? ""} />}
@@ -953,7 +1035,11 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                         </SelectTrigger>
                         <SelectContent>
                           {keyTypeOptions.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
+                            <SelectItem
+                              key={option.value}
+                              value={option.value}
+                              disabled={option.value === "management" && !isProxyAdminRole(userRole ?? "")}
+                            >
                               <div className="py-1">
                                 <div className="font-medium">{option.label}</div>
                                 <div className="mt-0.5 text-[11px] text-muted-foreground">{option.hint}</div>
@@ -978,297 +1064,325 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                       </CollapsibleTrigger>
                     </h3>
                     <CollapsibleContent className="px-4 pb-3">
-                      <MountedFormField
-                        className="mt-4"
-                        label={
-                          <span>
-                            {t("createKey.maxBudget.label")}{" "}
-                            <SimpleTooltip content={t("createKey.maxBudget.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        }
-                        name="max_budget"
-                        help={t("createKey.maxBudget.help", {
-                          budget:
-                            team?.max_budget !== null && team?.max_budget !== undefined
-                              ? team?.max_budget
-                              : t("createKey.limits.unlimited"),
-                        })}
-                        rules={ceilingRule(team?.max_budget, (limit) =>
-                          t("createKey.maxBudget.ceiling", { limit: formatNumberWithCommas(limit, 4) }),
-                        )}
+                      <FormGroup
+                        title={t("createKey.sections.budget")}
+                        revealSignal={revealSignalFor(BUDGET_FIELDS)}
+                        defaultOpen
                       >
-                        {(control) => (
-                          <NumericalInput
-                            {...control}
-                            value={control.value as number | string | undefined}
-                            step={0.01}
-                            precision={2}
-                            width={200}
-                          />
-                        )}
-                      </MountedFormField>
-                      <div className="mt-4">
-                        <MountedBudgetAlertEmailsEditor
-                          control={form.control}
-                          label={
-                            <span>
-                              {t("keyDetail.maxBudgetAlertEmails.budgetAlertThresholds")}{" "}
-                              <SimpleTooltip content={t("keyDetail.maxBudgetAlertEmails.budgetAlertThresholdsHint")}>
-                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                              </SimpleTooltip>
-                            </span>
-                          }
-                          text={{
-                            thresholdPlaceholder: t("keyDetail.maxBudgetAlertEmails.thresholdPlaceholder"),
-                            recipientsPlaceholder: t("keyDetail.maxBudgetAlertEmails.recipientsPlaceholder"),
-                            removeThreshold: t("keyDetail.maxBudgetAlertEmails.removeThreshold"),
-                            addThreshold: t("keyDetail.maxBudgetAlertEmails.addThreshold"),
-                          }}
-                        />
-                      </div>
-                      <MountedFormField
-                        className="mt-4"
-                        label={
-                          <span>
-                            {t("createKey.resetBudget.label")}{" "}
-                            <SimpleTooltip content={t("createKey.resetBudget.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        }
-                        name="budget_duration"
-                        help={t("createKey.resetBudget.help", {
-                          duration:
-                            team?.budget_duration !== null && team?.budget_duration !== undefined
-                              ? team?.budget_duration
-                              : t("createKey.resetBudget.none"),
-                        })}
-                      >
-                        {(control) => (
-                          <BudgetDurationDropdown
-                            id={control.id}
-                            value={control.value as string | null | undefined}
-                            showNeverResets
-                            placeholder={t("createKey.resetBudget.placeholder")}
-                            onChange={(next) => control.onChange(next ?? undefined)}
-                          />
-                        )}
-                      </MountedFormField>
-                      <Field className="mt-4">
-                        <FieldLabel>
-                          <span>
-                            {t("createKey.budgetWindows.label")}{" "}
-                            <SimpleTooltip content={t("createKey.budgetWindows.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        </FieldLabel>
-                        <BudgetWindowsEditor value={budgetLimits} onChange={setBudgetLimits} />
-                      </Field>
-                      <Field className="mt-4">
-                        <FieldLabel>
-                          <span>
-                            {t("createKey.perModelBudgets.label")}{" "}
-                            <SimpleTooltip content={t("createKey.perModelBudgets.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        </FieldLabel>
-                        <ModelMaxBudgetEditor
-                          value={modelMaxBudget}
-                          onChange={setModelMaxBudget}
-                          availableModels={modelsToPick}
-                          premiumUser={premiumUser === true}
-                        />
-                      </Field>
-                      <Field className="mt-4">
-                        <FieldLabel>
-                          <span>
-                            {t("createKey.budgetFallbacks.label")}{" "}
-                            <SimpleTooltip content={t("createKey.budgetFallbacks.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        </FieldLabel>
-                        <BudgetFallbacksEditor
-                          key={budgetFallbacksKey}
-                          value={budgetFallbacks}
-                          onChange={setBudgetFallbacks}
-                          availableModels={modelsToPick}
-                        />
-                      </Field>
-                      {keyOwner === "service_account" && isProxyAdminRole(userRole ?? "") && (
                         <MountedFormField
                           className="mt-4"
                           label={
                             <span>
-                              {t("createKey.defaultCustomerBudget.label")}{" "}
-                              <SimpleTooltip content={t(END_USER_BUDGET_HINT)}>
+                              {t("createKey.maxBudget.label")}{" "}
+                              <SimpleTooltip content={t("createKey.maxBudget.tooltip")}>
                                 <Info className="ml-1 inline size-3.5 align-text-bottom" />
                               </SimpleTooltip>
                             </span>
                           }
-                          name="end_user_budget_id"
+                          name="max_budget"
+                          help={t("createKey.maxBudget.help", {
+                            budget:
+                              team?.max_budget !== null && team?.max_budget !== undefined
+                                ? team?.max_budget
+                                : t("createKey.limits.unlimited"),
+                          })}
                         >
                           {(control) => (
-                            <EndUserBudgetSelect
-                              id={control.id}
-                              accessToken={accessToken}
-                              value={typeof control.value === "string" ? control.value : null}
-                              onChange={control.onChange}
-                              canEdit
+                            <NumericalInput
+                              {...control}
+                              value={control.value as number | string | undefined}
+                              step={0.01}
+                              precision={2}
+                              width={200}
                             />
                           )}
                         </MountedFormField>
-                      )}
-                      <MountedFormField
-                        className="mt-4"
-                        label={
-                          <span>
-                            {t("createKey.tpm.label")}{" "}
-                            <SimpleTooltip content={t("createKey.tpm.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        }
-                        name="tpm_limit"
-                        help={t("createKey.tpm.help", {
-                          limit:
-                            team?.tpm_limit !== null && team?.tpm_limit !== undefined
-                              ? team?.tpm_limit
-                              : t("createKey.limits.unlimited"),
-                        })}
-                        rules={ceilingRule(team?.tpm_limit, (limit) => t("createKey.tpm.ceiling", { limit }))}
+                        <MountedFormField
+                          className="mt-4"
+                          label={
+                            <span>
+                              {t("createKey.resetBudget.label")}{" "}
+                              <SimpleTooltip content={t("createKey.resetBudget.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          }
+                          name="budget_duration"
+                          help={t("createKey.resetBudget.help", {
+                            duration:
+                              team?.budget_duration !== null && team?.budget_duration !== undefined
+                                ? team?.budget_duration
+                                : t("createKey.resetBudget.none"),
+                          })}
+                        >
+                          {(control) => (
+                            <BudgetDurationDropdown
+                              id={control.id}
+                              value={control.value as string | null | undefined}
+                              showNeverResets
+                              placeholder={t("createKey.resetBudget.placeholder")}
+                              onChange={(next) => control.onChange(next ?? undefined)}
+                            />
+                          )}
+                        </MountedFormField>
+                        <FormGroup
+                          title={t("createKey.sections.advancedBudget")}
+                          revealSignal={revealSignalFor(ADVANCED_BUDGET_FIELDS)}
+                        >
+                          <div className="mt-4">
+                            <MountedBudgetAlertEmailsEditor
+                              control={form.control}
+                              label={
+                                <span>
+                                  {t("keyDetail.maxBudgetAlertEmails.budgetAlertThresholds")}{" "}
+                                  <SimpleTooltip
+                                    content={t("keyDetail.maxBudgetAlertEmails.budgetAlertThresholdsHint")}
+                                  >
+                                    <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                                  </SimpleTooltip>
+                                </span>
+                              }
+                              text={{
+                                thresholdPlaceholder: t("keyDetail.maxBudgetAlertEmails.thresholdPlaceholder"),
+                                recipientsPlaceholder: t("keyDetail.maxBudgetAlertEmails.recipientsPlaceholder"),
+                                removeThreshold: t("keyDetail.maxBudgetAlertEmails.removeThreshold"),
+                                addThreshold: t("keyDetail.maxBudgetAlertEmails.addThreshold"),
+                              }}
+                            />
+                          </div>
+                          <Field className="mt-4">
+                            <FieldLabel>
+                              <span>
+                                {t("createKey.budgetWindows.label")}{" "}
+                                <SimpleTooltip content={t("createKey.budgetWindows.tooltip")}>
+                                  <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                                </SimpleTooltip>
+                              </span>
+                            </FieldLabel>
+                            <BudgetWindowsEditor value={budgetLimits} onChange={setBudgetLimits} />
+                          </Field>
+                          <Field className="mt-4">
+                            <FieldLabel>
+                              <span>
+                                {t("createKey.perModelBudgets.label")}{" "}
+                                <SimpleTooltip content={t("createKey.perModelBudgets.tooltip")}>
+                                  <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                                </SimpleTooltip>
+                              </span>
+                            </FieldLabel>
+                            <ModelMaxBudgetEditor
+                              value={modelMaxBudget}
+                              onChange={setModelMaxBudget}
+                              availableModels={modelsToPick}
+                              premiumUser={premiumUser === true}
+                            />
+                          </Field>
+                          <Field className="mt-4">
+                            <FieldLabel>
+                              <span>
+                                {t("createKey.budgetFallbacks.label")}{" "}
+                                <SimpleTooltip content={t("createKey.budgetFallbacks.tooltip")}>
+                                  <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                                </SimpleTooltip>
+                              </span>
+                            </FieldLabel>
+                            <BudgetFallbacksEditor
+                              key={budgetFallbacksKey}
+                              value={budgetFallbacks}
+                              onChange={setBudgetFallbacks}
+                              availableModels={modelsToPick}
+                            />
+                          </Field>
+                          {keyOwner === "service_account" && isProxyAdminRole(userRole ?? "") && (
+                            <MountedFormField
+                              className="mt-4"
+                              label={
+                                <span>
+                                  {t("createKey.defaultCustomerBudget.label")}{" "}
+                                  <SimpleTooltip content={t(END_USER_BUDGET_HINT)}>
+                                    <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                                  </SimpleTooltip>
+                                </span>
+                              }
+                              name="end_user_budget_id"
+                            >
+                              {(control) => (
+                                <EndUserBudgetSelect
+                                  id={control.id}
+                                  accessToken={accessToken}
+                                  value={typeof control.value === "string" ? control.value : null}
+                                  onChange={control.onChange}
+                                  canEdit
+                                />
+                              )}
+                            </MountedFormField>
+                          )}
+                        </FormGroup>
+                      </FormGroup>
+                      <FormGroup
+                        title={t("createKey.sections.rateLimit")}
+                        revealSignal={revealSignalFor(RATE_LIMIT_FIELDS)}
+                        defaultOpen
                       >
-                        {(control) => (
-                          <NumericalInput
-                            {...control}
-                            value={control.value as number | string | undefined}
-                            step={1}
-                            width={400}
+                        <MountedFormField
+                          className="mt-4"
+                          label={
+                            <span>
+                              {t("createKey.tpm.label")}{" "}
+                              <SimpleTooltip content={t("createKey.tpm.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          }
+                          name="tpm_limit"
+                          help={t("createKey.tpm.help", {
+                            limit:
+                              team?.tpm_limit !== null && team?.tpm_limit !== undefined
+                                ? team?.tpm_limit
+                                : t("createKey.limits.unlimited"),
+                          })}
+                        >
+                          {(control) => (
+                            <NumericalInput
+                              {...control}
+                              value={control.value as number | string | undefined}
+                              step={1}
+                              width={400}
+                            />
+                          )}
+                        </MountedFormField>
+                        <MountedFormField name="tpm_limit_type" bare>
+                          {(control) => (
+                            <RateLimitTypeFormItem
+                              type="tpm"
+                              name="tpm_limit_type"
+                              className="mt-4"
+                              showDetailedDescriptions
+                              id={control.id}
+                              value={control.value as string | null | undefined}
+                              onChange={control.onChange}
+                              aria-invalid={control["aria-invalid"] ? true : undefined}
+                              aria-describedby={control["aria-describedby"]}
+                            />
+                          )}
+                        </MountedFormField>
+                        <MountedFormField
+                          className="mt-4"
+                          label={
+                            <span>
+                              {t("createKey.rpm.label")}{" "}
+                              <SimpleTooltip content={t("createKey.rpm.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          }
+                          name="rpm_limit"
+                          help={t("createKey.rpm.help", {
+                            limit:
+                              team?.rpm_limit !== null && team?.rpm_limit !== undefined
+                                ? team?.rpm_limit
+                                : t("createKey.limits.unlimited"),
+                          })}
+                        >
+                          {(control) => (
+                            <NumericalInput
+                              {...control}
+                              value={control.value as number | string | undefined}
+                              step={1}
+                              width={400}
+                            />
+                          )}
+                        </MountedFormField>
+                        <MountedFormField name="rpm_limit_type" bare>
+                          {(control) => (
+                            <RateLimitTypeFormItem
+                              type="rpm"
+                              name="rpm_limit_type"
+                              className="mt-4"
+                              showDetailedDescriptions
+                              id={control.id}
+                              value={control.value as string | null | undefined}
+                              onChange={control.onChange}
+                              aria-invalid={control["aria-invalid"] ? true : undefined}
+                              aria-describedby={control["aria-describedby"]}
+                            />
+                          )}
+                        </MountedFormField>
+                        <MountedFormField
+                          className="mt-4"
+                          label={
+                            <span>
+                              {t("createKey.tpd.label")}{" "}
+                              <SimpleTooltip content={t("createKey.tpd.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          }
+                          name="tpd_limit"
+                          help={t("createKey.tpd.help", {
+                            limit:
+                              team?.tpd_limit !== null && team?.tpd_limit !== undefined
+                                ? team?.tpd_limit
+                                : t("createKey.limits.unlimited"),
+                          })}
+                        >
+                          {(control) => (
+                            <NumericalInput
+                              {...control}
+                              value={control.value as number | string | undefined}
+                              step={1}
+                              width={400}
+                            />
+                          )}
+                        </MountedFormField>
+                        <Field className="mt-4">
+                          <FieldLabel>
+                            <span>
+                              {t("createKey.modelRateLimits.label")}{" "}
+                              <SimpleTooltip content={t("createKey.modelRateLimits.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          </FieldLabel>
+                          <ModelRateLimitEditor
+                            value={modelRateLimits}
+                            onChange={setModelRateLimits}
+                            availableModels={perModelLimitOptions(modelsToPick)}
                           />
-                        )}
-                      </MountedFormField>
-                      <MountedFormField name="tpm_limit_type" bare>
-                        {(control) => (
-                          <RateLimitTypeFormItem
-                            type="tpm"
-                            name="tpm_limit_type"
-                            className="mt-4"
-                            showDetailedDescriptions
-                            id={control.id}
-                            value={control.value as string | null | undefined}
-                            onChange={control.onChange}
-                            aria-invalid={control["aria-invalid"] ? true : undefined}
-                            aria-describedby={control["aria-describedby"]}
-                          />
-                        )}
-                      </MountedFormField>
-                      <MountedFormField
-                        className="mt-4"
-                        label={
-                          <span>
-                            {t("createKey.rpm.label")}{" "}
-                            <SimpleTooltip content={t("createKey.rpm.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        }
-                        name="rpm_limit"
-                        help={t("createKey.rpm.help", {
-                          limit:
-                            team?.rpm_limit !== null && team?.rpm_limit !== undefined
-                              ? team?.rpm_limit
-                              : t("createKey.limits.unlimited"),
-                        })}
-                        rules={ceilingRule(team?.rpm_limit, (limit) => t("createKey.rpm.ceiling", { limit }))}
-                      >
-                        {(control) => (
-                          <NumericalInput
-                            {...control}
-                            value={control.value as number | string | undefined}
-                            step={1}
-                            width={400}
-                          />
-                        )}
-                      </MountedFormField>
-                      <MountedFormField name="rpm_limit_type" bare>
-                        {(control) => (
-                          <RateLimitTypeFormItem
-                            type="rpm"
-                            name="rpm_limit_type"
-                            className="mt-4"
-                            showDetailedDescriptions
-                            id={control.id}
-                            value={control.value as string | null | undefined}
-                            onChange={control.onChange}
-                            aria-invalid={control["aria-invalid"] ? true : undefined}
-                            aria-describedby={control["aria-describedby"]}
-                          />
-                        )}
-                      </MountedFormField>
-                      <MountedFormField
-                        className="mt-4"
-                        label={
-                          <span>
-                            {t("createKey.tpd.label")}{" "}
-                            <SimpleTooltip content={t("createKey.tpd.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        }
-                        name="tpd_limit"
-                        help={t("createKey.tpd.help", {
-                          limit:
-                            team?.tpd_limit !== null && team?.tpd_limit !== undefined
-                              ? team?.tpd_limit
-                              : t("createKey.limits.unlimited"),
-                        })}
-                        rules={ceilingRule(team?.tpd_limit, (limit) => t("createKey.tpd.ceiling", { limit }))}
-                      >
-                        {(control) => (
-                          <NumericalInput
-                            {...control}
-                            value={control.value as number | string | undefined}
-                            step={1}
-                            width={400}
-                          />
-                        )}
-                      </MountedFormField>
-                      <Field className="mt-4">
-                        <FieldLabel>
-                          <span>
-                            {t("createKey.tagRateLimits.label")}{" "}
-                            <SimpleTooltip content={t("createKey.tagRateLimits.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        </FieldLabel>
-                        <TagRateLimitEditor value={tagRateLimits} onChange={setTagRateLimits} />
-                      </Field>
-                      <MountedFormField
-                        className="mt-4"
-                        label={
-                          <span>
-                            {t("createKey.throttle.label")}{" "}
-                            <SimpleTooltip content={t("createKey.throttle.tooltip")}>
-                              <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                            </SimpleTooltip>
-                          </span>
-                        }
-                        name="throttle_on_budget_exceeded"
-                      >
-                        {(control) => (
-                          <Switch
-                            id={control.id}
-                            checked={control.value === true}
-                            onCheckedChange={control.onChange}
-                            aria-describedby={control["aria-describedby"]}
-                          />
-                        )}
-                      </MountedFormField>
+                        </Field>
+                        <Field className="mt-4">
+                          <FieldLabel>
+                            <span>
+                              {t("createKey.tagRateLimits.label")}{" "}
+                              <SimpleTooltip content={t("createKey.tagRateLimits.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          </FieldLabel>
+                          <TagRateLimitEditor value={tagRateLimits} onChange={setTagRateLimits} />
+                        </Field>
+                        <MountedFormField
+                          className="mt-4"
+                          label={
+                            <span>
+                              {t("createKey.throttle.label")}{" "}
+                              <SimpleTooltip content={t("createKey.throttle.tooltip")}>
+                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                              </SimpleTooltip>
+                            </span>
+                          }
+                          name="throttle_on_budget_exceeded"
+                        >
+                          {(control) => (
+                            <Switch
+                              id={control.id}
+                              checked={control.value === true}
+                              onCheckedChange={control.onChange}
+                              aria-describedby={control["aria-describedby"]}
+                            />
+                          )}
+                        </MountedFormField>
+                      </FormGroup>
                       <MountedFormField
                         className="mt-4"
                         label={
@@ -1362,33 +1476,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                           />
                         )}
                       </MountedFormField>
-                      {userRole != null && isProxyAdminRole(userRole) && (
-                        <MountedFormField
-                          label={
-                            <span>
-                              {t("keyAllowedIps.label")}{" "}
-                              <SimpleTooltip content={t("keyAllowedIps.hint")}>
-                                <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                              </SimpleTooltip>
-                            </span>
-                          }
-                          name="allowed_ips"
-                          className="mt-4"
-                          rules={{
-                            validate: (value: unknown) => ipEntriesError(value as string[] | undefined) ?? true,
-                          }}
-                        >
-                          {(control) => (
-                            <TagsInput
-                              id={control.id}
-                              value={(control.value as string[] | undefined) ?? []}
-                              onValueChange={control.onChange}
-                              placeholder={t("keyAllowedIps.placeholder")}
-                              tokenSeparators={[",", " "]}
-                            />
-                          )}
-                        </MountedFormField>
-                      )}
                       <MountedFormField
                         label={
                           <span>
@@ -1612,9 +1699,21 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                           <ChevronDown className={SECTION_CHEVRON_CLASS} />
                         </CollapsibleTrigger>
                         <CollapsibleContent className="px-4 pb-3">
+                          {isProxyAdminRole(userRole ?? "") && (
+                            <MountedFormField name="allowed_ips" label={t("keyDetail.keyEditView.fields.allowedIps")}>
+                              {(control) => (
+                                <Input
+                                  {...control}
+                                  value={(control.value as string | undefined) ?? ""}
+                                  placeholder={t("keyDetail.keyEditView.fields.allowedIpsPlaceholder")}
+                                />
+                              )}
+                            </MountedFormField>
+                          )}
                           <SchemaFormFields
                             schemaComponent="GenerateKeyRequest"
                             setValue={form.setValue}
+                            onValidationFields={setAdvancedFields}
                             excludedFields={
                               disableCustomApiKeys
                                 ? GENERATE_KEY_EXCLUDED_FIELDS_WITH_KEY
@@ -1629,9 +1728,11 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
               )}
 
               <div style={{ textAlign: "right", marginTop: "10px" }}>
-                <Button type="submit" disabled={isFormDisabled}>
-                  {t("createKey.submit")}
-                </Button>
+                <ControlPlaneActionTooltip reason={ownerUnavailable ? t("controlPlane.actionUnavailable") : undefined}>
+                  <Button type="submit" disabled={isFormDisabled || ownerUnavailable}>
+                    {t("createKey.submit")}
+                  </Button>
+                </ControlPlaneActionTooltip>
               </div>
             </form>
           </MountedFormProvider>
@@ -1651,6 +1752,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
               possibleUIRoles={possibleUIRoles}
               onUserCreated={handleUserCreated}
               isEmbedded={true}
+              premiumUser={premiumUser === true}
             />
           </DialogContent>
         </Dialog>

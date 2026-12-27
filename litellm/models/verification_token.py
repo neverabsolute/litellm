@@ -5,15 +5,35 @@ Canonical definition for ``litellm_verificationtoken``. Re-exported from
 ``litellm.proxy._types`` for backwards compatibility.
 """
 
+from collections.abc import Mapping
 from datetime import datetime
+from typing import Final
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, model_validator
+from typing_extensions import Self
 
 from litellm.models.object_permission import LiteLLM_ObjectPermissionTable
 from litellm.types.llms.base import LiteLLMPydanticObjectBase
 
 
+def effective_allowed_ips(
+    column: list[str] | None,  # mutable-ok: matches the allowed_ips field, a Prisma list
+    metadata: Mapping[str, object] | None,
+) -> list[str] | None:  # mutable-ok: matches the allowed_ips field, a Prisma list
+    """Keys restricted before the `allowed_ips` column existed keep the list in metadata until their next edit.
+    A row read straight from the database needs this too, because its empty column hides that list."""
+    stored: Final[object] = None if column else (metadata or {}).get("allowed_ips")
+    return _allowed_ip_entries(stored) if stored else column
+
+
+def _allowed_ip_entries(stored: object) -> list[str]:  # mutable-ok: matches the allowed_ips field, a Prisma list
+    if isinstance(stored, str):
+        return [entry.strip() for entry in stored.split(",") if entry.strip()]
+    return [str(entry) for entry in stored] if isinstance(stored, (list, tuple)) else [str(stored)]
+
+
 class LiteLLM_VerificationToken(LiteLLMPydanticObjectBase):
+    key_id: str | None = None
     token: str | None = None
     key_name: str | None = None
     key_alias: str | None = None
@@ -37,6 +57,7 @@ class LiteLLM_VerificationToken(LiteLLMPydanticObjectBase):
     budget_reset_at: datetime | None = None
     allowed_cache_controls: list[object] | None = []
     allowed_routes: list | None = []
+    allowed_ips: list[str] | None = None  # mutable-ok: cache and Prisma archive use a list
     key_type: str | None = None
     permissions: dict = {}
     model_spend: dict = {}
@@ -64,6 +85,11 @@ class LiteLLM_VerificationToken(LiteLLMPydanticObjectBase):
     router_settings: dict | None = None
     budget_limits: list[dict] | None = None
     model_config = ConfigDict(protected_namespaces=())
+
+    @model_validator(mode="after")
+    def _read_allowed_ips_stored_in_metadata(self) -> Self:
+        self.allowed_ips = effective_allowed_ips(self.allowed_ips, self.metadata)
+        return self
 
 
 class LiteLLM_DeletedVerificationToken(LiteLLM_VerificationToken):

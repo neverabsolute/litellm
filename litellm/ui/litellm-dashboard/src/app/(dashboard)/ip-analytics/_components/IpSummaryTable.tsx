@@ -73,6 +73,7 @@ export function IpSummaryTable({ rows, isLoading, isError, onSelectIp }: IpSumma
       defaultSorting={[{ id: "successful_requests", desc: true }]}
       paginationMode="client"
       onRowClick={(row) => onSelectIp(row.ip_address)}
+      getRowLabel={(row) => t("ipAnalytics.summary.openIpRowLabel", { ip: row.ip_address })}
       isLoading={isLoading}
       isError={isError}
       errorMessage={t("ipAnalytics.summary.error")}

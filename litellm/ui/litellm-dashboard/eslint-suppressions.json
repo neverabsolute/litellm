@@ -437,9 +437,6 @@
     },
     "no-nested-ternary": {
       "count": 1
-    },
-    "prefer-const": {
-      "count": 1
     }
   },
   "src/app/(dashboard)/tag-management/_components/index.tsx": {
@@ -473,6 +470,11 @@
   },
   "src/app/(dashboard)/usage/_components/components/EndpointUsage/components/EndpointUsageTable.tsx": {
     "no-nested-ternary": {
+      "count": 1
+    }
+  },
+  "src/app/(dashboard)/usage/_components/components/UsagePageView.tsx": {
+    "max-lines": {
       "count": 1
     }
   },
@@ -553,11 +555,6 @@
   },
   "src/components/Settings/AdminSettings/SSOSettings/RedactableField.tsx": {
     "no-nested-ternary": {
-      "count": 1
-    }
-  },
-  "src/components/Settings/AdminSettings/UISettings/PageVisibilitySettings.tsx": {
-    "react-hooks/set-state-in-render": {
       "count": 1
     }
   },
@@ -726,9 +723,6 @@
   "src/components/alerting/dynamic_form.tsx": {
     "local/filename-pascal-case": {
       "count": 1
-    },
-    "no-nested-ternary": {
-      "count": 1
     }
   },
   "src/components/bulk_create_users_button.tsx": {
@@ -850,9 +844,6 @@
   "src/components/email_settings.tsx": {
     "local/filename-pascal-case": {
       "count": 1
-    },
-    "prefer-const": {
-      "count": 1
     }
   },
   "src/components/key_info_utils.tsx": {
@@ -879,11 +870,6 @@
     }
   },
   "src/components/key_value_input.tsx": {
-    "local/filename-pascal-case": {
-      "count": 1
-    }
-  },
-  "src/components/leftnav.tsx": {
     "local/filename-pascal-case": {
       "count": 1
     }
@@ -981,9 +967,6 @@
     },
     "prefer-const": {
       "count": 2
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 4
     }
   },
   "src/components/organization/organization_view.tsx": {
@@ -1039,7 +1022,7 @@
       "count": 1
     },
     "prefer-const": {
-      "count": 2
+      "count": 1
     }
   },
   "src/components/routing_groups/index.tsx": {
@@ -1055,10 +1038,7 @@
       "count": 1
     },
     "no-nested-ternary": {
-      "count": 2
-    },
-    "prefer-const": {
-      "count": 4
+      "count": 1
     }
   },
   "src/components/shared/advanced_date_picker.tsx": {

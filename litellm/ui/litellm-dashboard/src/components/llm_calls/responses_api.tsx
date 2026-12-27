@@ -79,6 +79,12 @@ const responseAsEvents = (response: NonStreamedResponse): SynthesizedResponseEve
   ];
 };
 
+const responsesInput = (messages: ResponsesMessage[]) =>
+  messages.map(({ role, content }) => ({ role, content, type: "message" }));
+
+const isUnresolvedPreviousResponse = (error: unknown): boolean =>
+  error instanceof openai.APIError && error.status === 400 && error.param === "previous_response_id";
+
 export async function makeOpenAIResponsesRequest(
   messages: ResponsesMessage[],
   updateTextUI: (role: string, delta: string, model?: string) => void,
@@ -101,6 +107,7 @@ export async function makeOpenAIResponsesRequest(
   onResponseHeaders?: ResponseHeadersListener,
   onBackgroundResponse?: (response: OpenAIResponse) => void,
   research?: { instructions: string },
+  replayHistory?: () => ResponsesMessage[],
 ) {
   if (!accessToken) {
     throw new Error("Virtual Key is required");
@@ -133,32 +140,39 @@ export async function makeOpenAIResponsesRequest(
     let reasoningPartKey: string | null = null;
     let servedFromResponseCache = false;
 
-    const formattedInput = messages.map((message) => ({
-      role: message.role,
-      content: message.content,
-      type: "message",
-    }));
-
     const tools: ({ type: "code_interpreter"; container: { type: "auto" } } | { type: "web_search" })[] =
       codeInterpreterEnabled ? [{ type: "code_interpreter", container: { type: "auto" } }] : [];
 
     if (research) tools.push({ type: "web_search" });
 
-    const requestBody = {
+    const sharedBody = {
       model: selectedModel,
-      input: formattedInput,
       ...(research && { instructions: research.instructions }),
       litellm_trace_id: traceId,
-      ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
       ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+    };
+    const requestBody = {
+      ...sharedBody,
+      input: responsesInput(messages),
+      ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
+    };
+    const sendWithHistoryReplay = async <T,>(send: (body: typeof requestBody) => Promise<T>): Promise<T> => {
+      try {
+        return await send(requestBody);
+      } catch (error) {
+        if (!previousResponseId || !replayHistory || !isUnresolvedPreviousResponse(error)) throw error;
+        return send({ ...sharedBody, input: responsesInput(replayHistory()) });
+      }
     };
 
     if (onBackgroundResponse) {
-      const response = await client.post<OpenAIResponse>("/responses", {
-        body: { ...requestBody, background: true, stream: false },
-        signal,
-        maxRetries: 0,
-      });
+      const response = await sendWithHistoryReplay((body) =>
+        client.post<OpenAIResponse>("/responses", {
+          body: { ...body, background: true, stream: false },
+          signal,
+          maxRetries: 0,
+        }),
+      );
       onBackgroundResponse(response);
       return response;
     }
@@ -166,14 +180,14 @@ export async function makeOpenAIResponsesRequest(
     // Create request to OpenAI responses API
     // Use 'any' type to avoid TypeScript issues with the experimental API
     const response = streamingEnabled
-      ? await (client as any).responses.create({ ...requestBody, stream: true }, { signal })
-      : await (async () => {
+      ? await sendWithHistoryReplay((body) => (client as any).responses.create({ ...body, stream: true }, { signal }))
+      : await sendWithHistoryReplay(async (body) => {
           const nonStreamingResponse = await (client as any).responses
-            .create({ ...requestBody, stream: false }, { signal })
+            .create({ ...body, stream: false }, { signal })
             .withResponse();
           servedFromResponseCache = nonStreamingResponse.response.headers.get("x-litellm-cache-key") !== null;
           return nonStreamingResponse.data;
-        })();
+        });
     const events = streamingEnabled ? response : responseAsEvents(response);
 
     let codeInterpreterState: CodeInterpreterState = { code: "", containerId: "" };
@@ -223,8 +237,7 @@ export async function makeOpenAIResponsesRequest(
           }
         }
 
-        // Handle usage data at the response.completed event
-        if (event.type === "response.completed" && "response" in event) {
+        if ((event.type === "response.completed" || event.type === "response.incomplete") && "response" in event) {
           const response_obj = event.response;
           const usage = response_obj.usage;
 

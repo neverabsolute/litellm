@@ -1,6 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { OnUrlUpdateFunction } from "nuqs/adapters/testing";
 import { describe, expect, it, vi } from "vitest";
+import { renderWithProviders } from "../../../../../tests/test-utils";
 
 import { EMPTY_DAILY_ACTIVITY_METADATA } from "@/components/UsagePage/dailyActivityApi";
 import type { DailyData, SpendMetrics } from "@/components/UsagePage/types";
@@ -78,11 +80,13 @@ const day = (date: string, metrics: Partial<SpendMetrics>): DailyData => ({
 interface RenderOptions {
   from?: Date;
   to?: Date;
+  searchParams?: string;
+  onUrlUpdate?: OnUrlUpdateFunction;
 }
 
 const renderWith = (results: DailyData[], options: RenderOptions = {}) => {
-  const { from = new Date(2026, 6, 1), to = new Date(2026, 6, 14) } = options;
-  return render(
+  const { from = new Date(2026, 6, 1), to = new Date(2026, 6, 14), searchParams, onUrlUpdate } = options;
+  return renderWithProviders(
     <UsageTab
       activity={{
         dateValue: { from, to },
@@ -100,6 +104,7 @@ const renderWith = (results: DailyData[], options: RenderOptions = {}) => {
         },
       }}
     />,
+    { searchParams, onUrlUpdate },
   );
 };
 
@@ -209,6 +214,30 @@ describe("UsageTab", () => {
     expect(screen.getByText("Running total saved · Jul 1 – Jul 14 (UTC)")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: "Per day" }));
     expect(screen.getByText("Saved per day · Jul 1 – Jul 14 (UTC)")).toBeInTheDocument();
+  });
+
+  it("opens on the per-day bars when ?savings=per-interval", () => {
+    renderWith(twoDays(), { searchParams: "?savings=per-interval" });
+
+    expect(screen.getByRole("tab", { name: "Per day", selected: true })).toBeInTheDocument();
+    expect(screen.getByTestId("bar-chart")).toBeInTheDocument();
+    expect(screen.queryByTestId("area-chart")).not.toBeInTheDocument();
+  });
+
+  it("ignores an unknown ?savings=, then replaces it with the per-day view and drops it for the running total", async () => {
+    const onUrlUpdate = vi.fn<OnUrlUpdateFunction>();
+    renderWith(twoDays(), { searchParams: "?savings=weekly", onUrlUpdate });
+
+    expect(screen.getByRole("tab", { name: "Cumulative", selected: true })).toBeInTheDocument();
+    expect(screen.getByTestId("area-chart")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Per day" }));
+    await waitFor(() => expect(onUrlUpdate.mock.calls.at(-1)?.[0].searchParams.get("savings")).toBe("per-interval"));
+    expect(onUrlUpdate.mock.calls.at(-1)?.[0].options.history).toBe("replace");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Cumulative" }));
+    await waitFor(() => expect(onUrlUpdate.mock.calls.at(-1)?.[0].searchParams.has("savings")).toBe(false));
+    expect(screen.getByTestId("area-chart")).toBeInTheDocument();
   });
 
   it("builds the per-driver donut from the range totals, not the running total", () => {

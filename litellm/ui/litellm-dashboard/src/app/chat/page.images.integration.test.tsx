@@ -16,6 +16,7 @@ let models: { model_group: string; mode: string; providers: string[] }[];
 let imageResponse: () => Response;
 let pendingGeneration: boolean;
 let generationSignal: AbortSignal | null;
+const researchTools = [{ name: "search_notes" }, { name: "read_note" }];
 
 function responseStream() {
   return new Response(
