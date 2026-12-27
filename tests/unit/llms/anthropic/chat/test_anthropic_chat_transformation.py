@@ -13708,9 +13708,10 @@ def test_completion_accepts_temperature_one_on_models_that_removed_sampling_para
 
 
 @pytest.mark.parametrize("model", _FIXED_SAMPLING_ROUTES)
-def test_completion_refuses_other_temperatures_naming_the_one_accepted_value(local_model_cost_map, model: str) -> None:
-    with pytest.raises(litellm.UnsupportedParamsError, match="Only temperature=1 is supported"):
-        _mock_completion(model, temperature=0.5)
+def test_completion_with_another_temperature_succeeds_on_models_that_removed_sampling_params(
+    local_model_cost_map: None, model: str
+) -> None:
+    assert _mock_completion(model, temperature=0.5).choices[0].message.content == "ok"
 
 
 _TOOL_CALL_HISTORY_WITHOUT_THINKING_BLOCKS: Final = (

@@ -3638,7 +3638,7 @@ _FOUNDRY: Final = RefusingDeployment(
     "azure_ai/gpt-5.6-litellm-unlisted", "https://example.services.ai.azure.com/openai/v1", "xhigh"
 )
 _CHATGPT: Final = RefusingDeployment("chatgpt/gpt-5.5", "https://chatgpt.example.com/backend-api/codex", "minimal")
-_OPENAI: Final = RefusingDeployment("openai/gpt-5.6", "https://api.openai.com/v1", "minimal")
+_OPENAI: Final = RefusingDeployment("openai/gpt-6.3-astra", "https://api.openai.com/v1", "none")
 _TOOL_SEARCH: Final = {"type": "tool_search"}
 _DROP_WARNING_PREFIXES: Final = ("Dropping reasoning_effort=", "Dropping reasoning.effort=")
 
@@ -3890,42 +3890,42 @@ _DROP_WARNING_PREFIXES: Final = ("Dropping reasoning_effort=", "Dropping reasoni
             id="effort-in-top-level-reasoning-object-on-chat",
         ),
         pytest.param(
-            _OPENAI, {"reasoning_effort": "minimal", "reasoningSummary": "auto"}, None, id="openai-summary-alias"
+            _OPENAI, {"reasoning_effort": "none", "reasoningSummary": "auto"}, None, id="openai-summary-alias"
         ),
         pytest.param(
             _OPENAI,
-            {"reasoning_effort": "minimal", "reasoningSummary": "auto", "extra_body": {"reasoning": {"effort": "low"}}},
+            {"reasoning_effort": "none", "reasoningSummary": "auto", "extra_body": {"reasoning": {"effort": "low"}}},
             "low",
             id="openai-other-effort-in-reasoning-object-bridged",
         ),
         pytest.param(
             _OPENAI,
             {
-                "reasoning_effort": "minimal",
+                "reasoning_effort": "none",
                 "reasoningSummary": "auto",
-                "extra_body": {"reasoning": {"effort": "minimal"}},
+                "extra_body": {"reasoning": {"effort": "none"}},
             },
             None,
             id="openai-effort-in-reasoning-object-beside-summary-alias",
         ),
         pytest.param(
             _OPENAI,
-            {"reasoning_effort": "minimal", "reasoningSummary": "auto", "reasoning": {"effort": "low"}},
+            {"reasoning_effort": "none", "reasoningSummary": "auto", "reasoning": {"effort": "low"}},
             "low",
             id="openai-other-effort-in-top-level-reasoning-object-bridged",
         ),
         pytest.param(
             _OPENAI,
-            {"reasoning_effort": "minimal", "tools": [_FUNCTION_TOOL], "extra_body": {"reasoning": {"effort": "low"}}},
+            {"reasoning_effort": "none", "tools": [_FUNCTION_TOOL], "extra_body": {"reasoning": {"effort": "low"}}},
             "low",
             id="openai-other-effort-in-reasoning-object-beside-tool",
         ),
         pytest.param(
             _OPENAI,
             {
-                "reasoning_effort": "minimal",
+                "reasoning_effort": "none",
                 "tools": [_FUNCTION_TOOL],
-                "extra_body": {"reasoning": {"effort": "minimal"}},
+                "extra_body": {"reasoning": {"effort": "none"}},
             },
             None,
             id="openai-effort-in-reasoning-object-beside-tool",
@@ -3933,7 +3933,7 @@ _DROP_WARNING_PREFIXES: Final = ("Dropping reasoning_effort=", "Dropping reasoni
         pytest.param(
             _OPENAI,
             {
-                "reasoning_effort": "minimal",
+                "reasoning_effort": "none",
                 "reasoningSummary": "auto",
                 "extra_body": {"reasoning": {"summary": "auto"}},
             },
@@ -3943,9 +3943,9 @@ _DROP_WARNING_PREFIXES: Final = ("Dropping reasoning_effort=", "Dropping reasoni
         pytest.param(
             _OPENAI,
             {
-                "reasoning_effort": "minimal",
+                "reasoning_effort": "none",
                 "tools": [_FUNCTION_TOOL],
-                "extra_body": {"reasoning_effort": "minimal", "reasoning": {"effort": "low"}},
+                "extra_body": {"reasoning_effort": "none", "reasoning": {"effort": "low"}},
             },
             "low",
             id="openai-reasoning-object-with-other-effort-after-effort-in-extra-body",
@@ -3953,28 +3953,28 @@ _DROP_WARNING_PREFIXES: Final = ("Dropping reasoning_effort=", "Dropping reasoni
         pytest.param(
             _OPENAI,
             {
-                "reasoning_effort": "minimal",
+                "reasoning_effort": "none",
                 "tools": [_FUNCTION_TOOL],
-                "extra_body": {"reasoning": {"effort": "low"}, "reasoning_effort": "minimal"},
+                "extra_body": {"reasoning": {"effort": "low"}, "reasoning_effort": "none"},
             },
             "low",
             id="openai-effort-in-extra-body-after-reasoning-object-with-other-effort",
         ),
         pytest.param(
             _OPENAI,
-            {"reasoning_effort": "minimal", "tools": [_FUNCTION_TOOL], "reasoning": {"effort": "low"}},
+            {"reasoning_effort": "none", "tools": [_FUNCTION_TOOL], "reasoning": {"effort": "low"}},
             "low",
             id="openai-other-effort-in-top-level-reasoning-object-beside-tool",
         ),
         pytest.param(
             _OPENAI,
-            {"reasoning_effort": "minimal", "extra_body": {"reasoning": {"effort": "low"}}},
+            {"reasoning_effort": "none", "extra_body": {"reasoning": {"effort": "low"}}},
             "low",
             id="openai-other-effort-in-reasoning-object-on-chat",
         ),
         pytest.param(
             _OPENAI,
-            {"reasoning_effort": "minimal", "extra_body": {"reasoning": {"effort": "minimal"}}},
+            {"reasoning_effort": "none", "extra_body": {"reasoning": {"effort": "none"}}},
             None,
             id="openai-effort-in-reasoning-object-on-chat",
         ),
@@ -16143,7 +16143,9 @@ def test_pdf_to_ollama_is_rejected_without_drop_params() -> None:
 
 def _model_without_pdf_input() -> str:
     return next(
-        name for name, entry in litellm.model_cost.items() if "/" not in name and entry.get("supports_pdf_input") is False
+        name
+        for name, entry in litellm.model_cost.items()
+        if "/" not in name and entry.get("supports_pdf_input") is False
     )
 
 
