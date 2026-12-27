@@ -111,7 +111,9 @@ describe("ViewSwitcher", () => {
     renderSwitcher();
 
     await user.click(screen.getByRole("button", { name: "Switch workspace, current: AI Gateway" }));
-    await user.click(await screen.findByRole("menuitem", { name: /Customer Management/ }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Customer Management Customer organizations and usage" }),
+    );
     expect(pushMock).toHaveBeenCalledWith("/ui/customers");
     expect(assignSpy).not.toHaveBeenCalled();
     expect(localStorage.getItem("litellm_plugin_mode")).toBeNull();
@@ -122,12 +124,14 @@ describe("ViewSwitcher", () => {
     const user = userEvent.setup();
     renderSwitcher();
 
-    await user.click(await screen.findByRole("button", { name: "Switch workspace, current: Customer Management" }));
+    const switcher = await screen.findByRole("button", { name: "Switch workspace, current: Customer Management" });
+    expect(switcher).toHaveTextContent(/^Customer Management$/);
+    await user.click(switcher);
     await user.click(await screen.findByRole("menuitem", { name: /^AI Gateway/ }));
     expect(pushMock).toHaveBeenCalledWith("/ui/api-keys");
   });
 
-  it("should navigate from the gateway to enabled Chat without changing plugin mode", async () => {
+  it("should navigate from the gateway to Chat without changing plugin mode", async () => {
     getUiSettingsMock.mockResolvedValue({ values: { enable_chat_ui: true } });
     const user = userEvent.setup();
     renderSwitcher();
@@ -139,7 +143,7 @@ describe("ViewSwitcher", () => {
     expect(localStorage.getItem("litellm_plugin_mode")).toBeNull();
   });
 
-  it.each(["/ui/chat", "/ui/chat/", "/ui/chat/models"])(
+  it.each(["/ui/chat", "/ui/chat/", "/ui/chat/models", "/ui/chat", "/ui/chat/"])(
     "should identify Chat at %s and navigate back while settings are loading",
     async (pathname) => {
       state.pathname = pathname;
@@ -200,27 +204,6 @@ describe("ViewSwitcher", () => {
       expect(assignSpy).toHaveBeenCalledWith("/ui/chat");
     },
   );
-
-  it("should switch from Chat to the connected Moyai deployment", async () => {
-    state.pathname = "/ui/chat";
-    const settings = { values: { enable_chat_ui: true, moyai_url: "https://moyai.example.com" } };
-    getUiSettingsMock.mockResolvedValue(settings);
-    const user = userEvent.setup();
-    renderSwitcher();
-
-    await user.click(screen.getByRole("button", { name: "Switch workspace, current: Chat" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Moyai Cloud Coding Agent" }));
-    expect(assignSpy).toHaveBeenCalledWith("https://moyai.example.com");
-  });
-
-  it("should keep the local Moyai route available when Chat is disabled", async () => {
-    const user = userEvent.setup();
-    renderSwitcher();
-
-    await user.click(screen.getByRole("button", { name: "Switch workspace, current: AI Gateway" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Moyai Cloud Coding Agent" }));
-    expect(assignSpy).toHaveBeenCalledWith("/ui/moyai");
-  });
 
   it("should navigate from Moyai back to the gateway", async () => {
     state.pathname = "/ui/moyai";

@@ -13,12 +13,13 @@ import { mapInternalToDisplayNames } from "../callback_info_helpers";
 import { estimateChecks, estimateFields } from "./estimatedOutputTokens";
 import { canonicalBudgetDuration, keyOrganizationId } from "./keyEditFieldNormalizers";
 import { storedAllowedIps, withoutAllowedIps } from "./keyAllowedIps";
-import { ipEntriesError } from "@/utils/ipAddress";
+import { ipEntriesError, ipEntriesFromText } from "@/utils/ipAddress";
 
 export interface KeyEditFormValues {
   key_alias?: string;
   models?: string[];
   allowed_routes?: string;
+  allowed_ips?: string;
   max_budget?: number | string | null;
   soft_budget?: number | string | null;
   max_budget_alert_emails?: BudgetAlertRow[];
@@ -31,14 +32,11 @@ export interface KeyEditFormValues {
   throttle_on_budget_exceeded?: boolean;
   enable_prompt_caching?: boolean;
   max_parallel_requests?: number | string | null;
-  model_tpm_limit?: string;
-  model_rpm_limit?: string;
   default_estimated_output_tokens?: number | string | null;
   default_estimated_output_tokens_per_model?: string;
   tags?: string[];
   prompts?: string[];
   allowed_passthrough_routes?: string[];
-  allowed_ips?: string[];
   organization_id?: string | null;
   team_id?: string | null;
   project_id?: string | null;
@@ -61,6 +59,7 @@ export const toKeyEditFormValues = (keyData: KeyResponse): KeyEditFormValues => 
   models: keyData.models,
   allowed_routes:
     Array.isArray(keyData.allowed_routes) && keyData.allowed_routes.length > 0 ? keyData.allowed_routes.join(", ") : "",
+  allowed_ips: storedAllowedIps(keyData).join(", "),
   max_budget: keyData.max_budget,
   soft_budget:
     (keyData.litellm_budget_table as { soft_budget?: number | null } | null | undefined)?.soft_budget ?? null,
@@ -74,8 +73,6 @@ export const toKeyEditFormValues = (keyData: KeyResponse): KeyEditFormValues => 
   throttle_on_budget_exceeded: Boolean(readMetadata(keyData, "throttle_on_budget_exceeded")),
   enable_prompt_caching: Boolean(readMetadata(keyData, "enable_prompt_caching")),
   max_parallel_requests: keyData.max_parallel_requests,
-  model_tpm_limit: (keyData as { model_tpm_limit?: string }).model_tpm_limit,
-  model_rpm_limit: (keyData as { model_rpm_limit?: string }).model_rpm_limit,
   ...(estimateFields(keyData.metadata as Record<string, unknown> | null | undefined) as {
     default_estimated_output_tokens?: number | string | null;
     default_estimated_output_tokens_per_model?: string;
@@ -83,7 +80,6 @@ export const toKeyEditFormValues = (keyData: KeyResponse): KeyEditFormValues => 
   tags: readMetadata(keyData, "tags") as string[] | undefined,
   prompts: readMetadata(keyData, "prompts") as string[] | undefined,
   allowed_passthrough_routes: (keyData as { allowed_passthrough_routes?: string[] }).allowed_passthrough_routes,
-  allowed_ips: storedAllowedIps(keyData.metadata),
   organization_id: keyOrganizationId(keyData),
   team_id: keyData.team_id,
   project_id: keyData.project_id,
@@ -102,6 +98,13 @@ export const keyEditFormSchema = z.object({
   key_alias: z.custom<string | undefined>().optional(),
   models: z.custom<string[] | undefined>().optional(),
   allowed_routes: z.custom<string | undefined>().optional(),
+  allowed_ips: z
+    .string()
+    .superRefine((value, ctx) => {
+      const message = ipEntriesError(ipEntriesFromText(value));
+      if (message !== undefined) ctx.addIssue({ code: "custom", message });
+    })
+    .optional(),
   max_budget: z.custom<number | string | null | undefined>().optional(),
   soft_budget: z.custom<number | string | null | undefined>().optional(),
   max_budget_alert_emails: budgetAlertRowsSchema((issue) =>
@@ -118,8 +121,6 @@ export const keyEditFormSchema = z.object({
   throttle_on_budget_exceeded: z.custom<boolean | undefined>().optional(),
   enable_prompt_caching: z.custom<boolean | undefined>().optional(),
   max_parallel_requests: z.custom<number | string | null | undefined>().optional(),
-  model_tpm_limit: z.custom<string | undefined>().optional(),
-  model_rpm_limit: z.custom<string | undefined>().optional(),
   default_estimated_output_tokens: z
     .custom<number | string | null | undefined>()
     .refine(estimateChecks.positive.isValid, { error: () => i18n.t(estimateChecks.positive.messageKey) })
@@ -131,13 +132,6 @@ export const keyEditFormSchema = z.object({
   tags: z.custom<string[] | undefined>().optional(),
   prompts: z.custom<string[] | undefined>().optional(),
   allowed_passthrough_routes: z.custom<string[] | undefined>().optional(),
-  allowed_ips: z
-    .custom<string[] | undefined>()
-    .superRefine((value, ctx) => {
-      const message = ipEntriesError(value);
-      if (message !== undefined) ctx.addIssue({ code: "custom", message });
-    })
-    .optional(),
   organization_id: z.custom<string | null | undefined>().optional(),
   team_id: z.custom<string | null | undefined>().optional(),
   project_id: z.string().nullable().optional(),
@@ -152,15 +146,20 @@ export const keyEditFormSchema = z.object({
 
 export interface MountedFieldGates {
   canViewPrompts: boolean;
+  allowedIpsChanged?: boolean;
 }
 
 export const toSubmittedValues = (
   values: KeyEditFormValues,
-  { canViewPrompts }: MountedFieldGates,
+  { canViewPrompts, allowedIpsChanged }: MountedFieldGates,
 ): Record<string, unknown> => ({
   key_alias: values.key_alias,
   models: values.models,
   allowed_routes: values.allowed_routes,
+  ...(allowedIpsChanged &&
+    values.allowed_ips !== undefined && {
+      allowed_ips: ipEntriesFromText(values.allowed_ips),
+    }),
   max_budget: values.max_budget,
   soft_budget: values.soft_budget,
   max_budget_alert_emails: values.max_budget_alert_emails,
@@ -173,14 +172,11 @@ export const toSubmittedValues = (
   throttle_on_budget_exceeded: values.throttle_on_budget_exceeded,
   enable_prompt_caching: values.enable_prompt_caching,
   max_parallel_requests: values.max_parallel_requests,
-  model_tpm_limit: values.model_tpm_limit,
-  model_rpm_limit: values.model_rpm_limit,
   default_estimated_output_tokens: values.default_estimated_output_tokens,
   default_estimated_output_tokens_per_model: values.default_estimated_output_tokens_per_model,
   tags: values.tags,
   ...(canViewPrompts ? { prompts: values.prompts } : {}),
   allowed_passthrough_routes: values.allowed_passthrough_routes,
-  allowed_ips: values.allowed_ips,
   organization_id: values.organization_id,
   team_id: values.team_id,
   logging_settings: values.logging_settings,

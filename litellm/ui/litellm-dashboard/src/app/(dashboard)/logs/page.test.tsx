@@ -65,7 +65,14 @@ describe("LogsPage", () => {
     useOrganizationsMock.mockReturnValue({ data: [] });
   });
 
-  it("keeps request and audit logs here while traces live in Lens", () => {
+  it("shows the local page title above the log controls", () => {
+    renderAs("Admin");
+
+    expect(screen.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
+    expect(screen.getByText("Review requests, audit activity, and deleted resources.")).toBeVisible();
+  });
+
+  it("shows request and audit logs without an agent traces tab", () => {
     renderAs("Admin");
 
     for (const label of ["Request Logs", "Audit Logs", "Deleted Keys", "Deleted Teams"]) {

@@ -1,15 +1,15 @@
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Address, IPv6Network, ip_address
 from typing import Final, Literal, TypeAlias
 
 from fastapi import HTTPException, Request, status
 from pydantic import TypeAdapter, ValidationError
 
 from litellm._logging import verbose_proxy_logger
-from litellm.proxy.auth.auth_utils import get_request_ip_address
+from litellm.proxy.auth.auth_utils import get_request_ip_address, parse_key_ip_network
 from litellm.proxy.auth.network import (
     TrustedProxyConfig,
-    ip_in_networks,
-    parse_cidr_ranges_cached,
     resolve_client_ip,
     trusted_client_ip_header,
 )
@@ -42,11 +42,31 @@ def allowed_ip_entries(raw: object) -> tuple[str, ...] | None:
         return None
 
 
+@lru_cache(maxsize=4096)
+def _allowed_network(entry: str) -> IPv4Network | IPv6Network | None:
+    """The range an entry names. None for a zoned, netmask or malformed entry, so a typo fails closed."""
+    _, slash, prefix = entry.partition("/")
+    if "%" in entry or (slash and not (prefix.isascii() and prefix.isdigit())):
+        return None
+    try:
+        return parse_key_ip_network(entry)
+    except ValueError:
+        return None
+
+
 def is_ip_allowed(client_ip: str | None, entries: Sequence[str]) -> bool:
-    """An empty allow-list admits everyone. Entries that do not parse admit no one, so a typo fails closed."""
-    if not entries:
+    """An empty allow-list admits everyone. Entries that do not parse admit no one unless they equal the address."""
+    if not entries or client_ip in entries:
         return True
-    return ip_in_networks(client_ip, parse_cidr_ranges_cached(tuple(entries), ALLOWED_IPS_KEY))
+    if client_ip is None or "%" in client_ip:
+        return False
+    try:
+        address: Final = ip_address(client_ip.strip())
+    except ValueError:
+        return False
+    mapped: Final = address.ipv4_mapped if isinstance(address, IPv6Address) else None
+    networks: Final = (_allowed_network(entry.strip()) for entry in entries)
+    return any(network is not None and (mapped or address) in network for network in networks)
 
 
 def client_ip_from_request(request: Request, general_settings: Mapping[str, object]) -> str | None:

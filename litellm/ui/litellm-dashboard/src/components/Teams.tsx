@@ -1,4 +1,4 @@
-import { Page, PageTabs, PageTabsList, PageTabsTrigger } from "@/components/shared/Page";
+import { PageTabs, PageTabsBar, PageTabsTrigger } from "@/components/shared/Page";
 import { useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
 import AvailableTeamsPanel from "@/components/team/AvailableTeamsPanel";
 import TeamInfoView from "@/components/team/TeamInfo";
@@ -22,7 +22,6 @@ import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader, PageHeaderControls, PageHeaderDescription, PageHeaderTitle } from "@/components/shared/PageHeader";
-import { ToolbarSeparator } from "@/components/shared/ToolbarSeparator";
 import { Button as UIButton } from "@/components/ui/button";
 import { teamsTableKeys } from "@/app/(dashboard)/hooks/teams/useTeams";
 import { parseAsString, useQueryState } from "nuqs";
@@ -47,6 +46,8 @@ import BudgetDurationDropdown, {
 } from "./common_components/budget_duration_dropdown";
 import { Organization, getDefaultTeamSettings, teamDeleteCall } from "./networking";
 import NumericalInput from "./shared/numerical_input";
+import { BudgetWindowEntry, BudgetWindowsEditor } from "./key_team_helpers/BudgetWindowsEditor";
+import { budgetLimitsCreate, hasIncompleteBudgetLimits } from "./key_team_helpers/budgetLimitsPayload";
 import { ModelMaxBudget, ModelMaxBudgetField } from "./key_team_helpers/ModelMaxBudgetEditor";
 import { modelMaxBudgetUpdate } from "./key_team_helpers/modelMaxBudgetPayload";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -87,8 +88,6 @@ const buildTeamCreateFieldsSchema = (t: TFunction) =>
     team_member_rpm_limit: numericInputSchema,
     team_member_tpm_limit: numericInputSchema,
     secret_manager_settings: z.string().optional(),
-    guardrails: z.array(z.string()).optional(),
-    disable_global_guardrails: z.boolean().optional(),
     require_trace_id: z.boolean().optional(),
     policies: z.array(z.string()).optional(),
     access_group_ids: z.array(z.string()).optional(),
@@ -250,6 +249,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
   const [isTeamDeleting, setIsTeamDeleting] = useState(false);
   const [loggingSettings, setLoggingSettings] = useState<any[]>([]);
   const [modelAliases, setModelAliases] = useState<{ [key: string]: string }>({});
+  const [budgetLimits, setBudgetLimits] = useState<BudgetWindowEntry[]>([]);
   const [modelMaxBudget, setModelMaxBudget] = useState<ModelMaxBudget>({});
   const [teamMemberModelMaxBudget, setTeamMemberModelMaxBudget] = useState<ModelMaxBudget>({});
   const [routerSettings, setRouterSettings] = useState<RouterSettingsAccordionValue | null>(null);
@@ -295,6 +295,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
     setAdditionalSettingsOpen(false);
     setLoggingSettings([]);
     setModelAliases({});
+    setBudgetLimits([]);
     setModelMaxBudget({});
     setTeamMemberModelMaxBudget({});
     setRouterSettings(null);
@@ -355,6 +356,10 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
   }, [accessToken, userID, userRole]);
 
   const handleCreate = async (formValues: Record<string, any>) => {
+    if (hasIncompleteBudgetLimits(budgetLimits)) {
+      toast.fromError(t("keyTeamHelpers.budgetWindowsEditor.incompleteError"));
+      return;
+    }
     try {
       if (accessToken != null) {
         let organizationId = formValues?.organization_id || currentOrg?.organization_id;
@@ -393,6 +398,11 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
         // Add model_aliases if any are defined
         if (Object.keys(modelAliases).length > 0) {
           formValues.model_aliases = modelAliases;
+        }
+
+        const validBudgetLimits = budgetLimitsCreate(budgetLimits);
+        if (validBudgetLimits !== undefined) {
+          formValues.budget_limits = validBudgetLimits;
         }
 
         if (Object.keys(modelMaxBudget).length > 0) {
@@ -521,7 +531,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
   ];
 
   return (
-    <Page className={selectedTeamId ? undefined : "h-full"}>
+    <>
       {selectedTeamId ? (
         <TeamInfoView
           teamId={selectedTeamId}
@@ -540,6 +550,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
           userModels={userModels}
           editTeam={editTeam}
           premiumUser={premiumUser}
+          framed
         />
       ) : (
         <PageTabs defaultValue={tabItems[0].key}>
@@ -550,22 +561,22 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
             </PageHeaderTitle>
             <PageHeaderDescription>{t("teams.page.header.description")}</PageHeaderDescription>
             <PageHeaderControls>
-              <PageTabsList>
-                {canCreateOrManageTeams(userRole, userID, organizations) && (
-                  <>
+              <PageTabsBar
+                actions={
+                  canCreateOrManageTeams(userRole, userID, organizations) && (
                     <UIButton onClick={openCreateTeamModal} data-testid="create-team-button">
                       <Plus className="size-4" />
                       {t("teams.page.header.createTeam")}
                     </UIButton>
-                    <ToolbarSeparator className="mx-0 h-6" />
-                  </>
-                )}
+                  )
+                }
+              >
                 {tabItems.map((item) => (
                   <PageTabsTrigger key={item.key} value={item.key}>
                     {item.label}
                   </PageTabsTrigger>
                 ))}
-              </PageTabsList>
+              </PageTabsBar>
             </PageHeaderControls>
           </PageHeader>
           {tabItems.map((item) => (
@@ -691,6 +702,15 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
                       />
                     )}
                   </FormField>
+                  <Field>
+                    <FieldLabel>
+                      {labelWithHint(
+                        t("keyDetail.keyEditView.fields.budgetWindows"),
+                        t("keyDetail.keyEditView.fields.budgetWindowsHint"),
+                      )}
+                    </FieldLabel>
+                    <BudgetWindowsEditor value={budgetLimits} onChange={setBudgetLimits} />
+                  </Field>
                   <ModelMaxBudgetField
                     key={`model-max-budget-${routerSettingsKey}`}
                     premiumUser={premiumUser}
@@ -978,7 +998,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
           </DialogContent>
         </Dialog>
       )}
-    </Page>
+    </>
   );
 };
 

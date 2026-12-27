@@ -96,6 +96,7 @@ describe("OrganizationsPanel", () => {
   it("shows the create button and organizations table to an admin without an enterprise license", () => {
     renderPanel();
 
+    expect(screen.getByRole("heading", { level: 1, name: "Organizations" })).toBeInTheDocument();
     expect(screen.getByText("+ Create New Organization")).toBeInTheDocument();
     expect(screen.getByTestId("organizations-table")).toBeInTheDocument();
     expect(screen.queryByText(/LiteLLM Enterprise feature/i)).not.toBeInTheDocument();

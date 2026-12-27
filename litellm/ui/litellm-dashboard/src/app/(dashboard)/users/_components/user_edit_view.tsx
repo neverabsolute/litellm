@@ -2,15 +2,22 @@ import type { TFunction } from "i18next";
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
-import { all_admin_roles } from "@/utils/roles";
+import { availableRoleDisplayLabel, all_admin_roles } from "@/utils/roles";
 import BudgetDurationDropdown from "@/components/common_components/budget_duration_dropdown";
+import { BudgetWindowEntry, BudgetWindowsEditor } from "@/components/key_team_helpers/BudgetWindowsEditor";
+import {
+  budgetLimitsToEntries,
+  budgetLimitsUpdate,
+  hasIncompleteBudgetLimits,
+} from "@/components/key_team_helpers/budgetLimitsPayload";
 import { ModelMaxBudget, ModelMaxBudgetField } from "@/components/key_team_helpers/ModelMaxBudgetEditor";
 import { modelMaxBudgetUpdate } from "@/components/key_team_helpers/modelMaxBudgetPayload";
 import { useSeededState } from "@/components/key_team_helpers/useSeededState";
 import { getModelDisplayName } from "@/components/key_team_helpers/fetch_available_models_team_key";
 import { MultiSelect } from "@/components/shared/MultiSelect";
-import { FieldGroup } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { FormField } from "@/components/shared/form/FormField";
+import { SemanticCacheJsonControls } from "@/components/shared/SemanticCacheControls";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -19,6 +26,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useZodForm } from "@/lib/forms/useZodForm";
 import { CircleHelp } from "lucide-react";
+
+import { MAX_PARALLEL_REQUESTS } from "./default-user-settings/schema";
 
 const isBlank = (value: string | number | null | undefined): boolean =>
   value === null || value === undefined || String(value).trim() === "";
@@ -55,9 +64,13 @@ const userEditShape = (t: TFunction) => ({
   user_role: z.string().nullish(),
   models: z.array(z.string()),
   budget_duration: z.string().nullish(),
+  rollover_max_budget: z.union([z.string(), z.number()]).nullish(),
   metadata: z.string().nullish(),
   tpm_limit: rateLimitField(t),
   rpm_limit: rateLimitField(t),
+  max_parallel_requests: rateLimitField(t).refine((limit) => limit === null || limit <= MAX_PARALLEL_REQUESTS, {
+    error: t("users.editView.errors.maxParallelRequests"),
+  }),
 });
 
 const userEditSchema = (unlimitedBudget: boolean, t: TFunction) =>
@@ -72,6 +85,14 @@ const userEditSchema = (unlimitedBudget: boolean, t: TFunction) =>
 type UserEditFormInput = z.input<ReturnType<typeof userEditSchema>>;
 type UserEditFormValues = z.output<ReturnType<typeof userEditSchema>>;
 
+type StoredLimits = Partial<Record<"tpm_limit" | "rpm_limit" | "max_parallel_requests", number | null>>;
+
+const limitFormValues = (userInfo: StoredLimits | undefined) => ({
+  tpm_limit: userInfo?.tpm_limit ?? "",
+  rpm_limit: userInfo?.rpm_limit ?? "",
+  max_parallel_requests: userInfo?.max_parallel_requests ?? "",
+});
+
 // antd only reported the fields that were actually mounted, so the identity keys
 // have to stay out of the store entirely when their controls are not rendered, or
 // the request grows keys the previous form never sent.
@@ -84,14 +105,14 @@ const toFormValues = (userData: any, isBulkEdit: boolean): UserEditFormInput => 
       : {
           user_id: userData.user_id,
           user_email: userData.user_info?.user_email,
-          tpm_limit: userData.user_info?.tpm_limit ?? "",
-          rpm_limit: userData.user_info?.rpm_limit ?? "",
+          ...limitFormValues(userData.user_info),
         }),
     user_alias: userData.user_info?.user_alias,
     user_role: userData.user_info?.user_role,
     models: userData.user_info?.models || [],
     max_budget: isUnlimited ? "" : maxBudget,
     budget_duration: userData.user_info?.budget_duration,
+    rollover_max_budget: userData.user_info?.rollover_max_budget,
     metadata: userData.user_info?.metadata ? JSON.stringify(userData.user_info.metadata, null, 2) : undefined,
   };
 };
@@ -123,6 +144,31 @@ const labelWithHint = (label: string, hint: string): React.ReactNode => (
   </>
 );
 
+function UserBudgetWindowsField({
+  value,
+  error,
+  onChange,
+  t,
+}: {
+  value: BudgetWindowEntry[];
+  error: string | null;
+  onChange: (entries: BudgetWindowEntry[]) => void;
+  t: TFunction;
+}) {
+  return (
+    <Field>
+      <FieldLabel>
+        {labelWithHint(
+          t("keyDetail.keyEditView.fields.budgetWindows"),
+          t("keyDetail.keyEditView.fields.budgetWindowsHint"),
+        )}
+      </FieldLabel>
+      <BudgetWindowsEditor value={value} onChange={onChange} />
+      {error && <FieldError>{error}</FieldError>}
+    </Field>
+  );
+}
+
 export function UserEditView({
   userData,
   onCancel,
@@ -138,6 +184,10 @@ export function UserEditView({
 }: UserEditViewProps) {
   const { t } = useTranslation();
   const [unlimitedBudget, setUnlimitedBudget] = useState(false);
+  const [budgetLimits, setBudgetLimits] = useSeededState<BudgetWindowEntry[]>(userData.user_id, () =>
+    budgetLimitsToEntries(userData.user_info?.budget_limits),
+  );
+  const [budgetLimitsError, setBudgetLimitsError] = useState<string | null>(null);
   const [modelMaxBudget, setModelMaxBudget] = useSeededState<ModelMaxBudget>(
     userData.user_id,
     () => userData.user_info?.model_max_budget ?? {},
@@ -166,16 +216,34 @@ export function UserEditView({
       return;
     }
 
-    const { tpm_limit: tpmLimitInput, rpm_limit: rpmLimitInput, ...formValues } = values;
+    if (!isBulkEdit && hasIncompleteBudgetLimits(budgetLimits)) {
+      setBudgetLimitsError(t("keyTeamHelpers.budgetWindowsEditor.incompleteError"));
+      return;
+    }
+    setBudgetLimitsError(null);
+
+    const {
+      tpm_limit: tpmLimitInput,
+      rpm_limit: rpmLimitInput,
+      max_parallel_requests: maxParallelRequestsInput,
+      rollover_max_budget,
+      ...formValues
+    } = values;
+    const rolloverCap = isBlank(rollover_max_budget) ? null : Number(rollover_max_budget);
+    const budgetLimitsPayload = budgetLimitsUpdate(budgetLimits, userData.user_info?.budget_limits);
     const modelBudgets = modelMaxBudgetUpdate(modelMaxBudget, userData.user_info?.model_max_budget);
     const tpmLimit = changedLimit(tpmLimitInput, userData.user_info?.tpm_limit);
     const rpmLimit = changedLimit(rpmLimitInput, userData.user_info?.rpm_limit);
+    const maxParallelRequests = changedLimit(maxParallelRequestsInput, userData.user_info?.max_parallel_requests);
     const payload = {
       ...formValues,
       ...("metadata" in values ? { metadata: metadata.value } : {}),
+      ...(budgetLimitsPayload !== undefined && { budget_limits: budgetLimitsPayload }),
       ...(modelBudgets !== undefined && { model_max_budget: modelBudgets }),
       ...(tpmLimit !== undefined && { tpm_limit: tpmLimit }),
       ...(rpmLimit !== undefined && { rpm_limit: rpmLimit }),
+      ...(maxParallelRequests !== undefined && { max_parallel_requests: maxParallelRequests }),
+      ...(form.getFieldState("rollover_max_budget").isDirty && { rollover_max_budget: rolloverCap }),
       max_budget:
         unlimitedBudget || values.max_budget === "" || values.max_budget === undefined ? null : values.max_budget,
     };
@@ -190,7 +258,7 @@ export function UserEditView({
 
   const roleOptions = Object.entries(possibleUIRoles ?? {}).map(([role, { ui_label, description }]) => ({
     value: role,
-    label: ui_label,
+    label: availableRoleDisplayLabel(role, ui_label),
     description,
   }));
 
@@ -305,6 +373,26 @@ export function UserEditView({
             <>
               <FormField
                 control={form.control}
+                name="rollover_max_budget"
+                label={labelWithHint(
+                  t("users.editView.fields.rolloverCap"),
+                  t("users.editView.fields.rolloverCapHint"),
+                )}
+              >
+                {({ value, onChange, ...field }) => (
+                  <Input
+                    {...field}
+                    type="number"
+                    min={0.01}
+                    step="any"
+                    value={value ?? ""}
+                    onChange={(event) => onChange(event.target.value)}
+                  />
+                )}
+              </FormField>
+
+              <FormField
+                control={form.control}
                 name="tpm_limit"
                 label={labelWithHint(t("users.editView.fields.tpmLimit"), t("users.editView.fields.rateLimitHint"))}
               >
@@ -342,32 +430,75 @@ export function UserEditView({
                   />
                 )}
               </FormField>
+
+              <FormField
+                control={form.control}
+                name="max_parallel_requests"
+                label={t("users.editView.fields.maxParallelRequests")}
+              >
+                {({ ref, value, onChange, ...control }) => (
+                  <Input
+                    {...control}
+                    ref={ref}
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={value ?? ""}
+                    onChange={(event) => onChange(event.target.value)}
+                    onWheel={(event) => event.currentTarget.blur()}
+                    placeholder={t("users.editView.fields.rateLimitPlaceholder")}
+                  />
+                )}
+              </FormField>
             </>
           )}
 
           {/* Bulk edit forwards a fixed field list and has no single stored budget to
               diff against, so the editor would silently discard whatever was typed. */}
           {!isBulkEdit && (
-            <ModelMaxBudgetField
-              key={userData.user_id}
-              premiumUser={premiumUser}
-              value={modelMaxBudget}
-              onChange={setModelMaxBudget}
-              availableModels={userModels}
-              usage={userData.user_info?.model_max_budget_usage}
-              hint={t("users.editView.fields.modelMaxBudgetHint")}
-            />
+            <>
+              <UserBudgetWindowsField
+                value={budgetLimits}
+                error={budgetLimitsError}
+                onChange={(entries) => {
+                  setBudgetLimits(entries);
+                  if (budgetLimitsError) {
+                    setBudgetLimitsError(null);
+                  }
+                }}
+                t={t}
+              />
+              <ModelMaxBudgetField
+                key={userData.user_id}
+                premiumUser={premiumUser}
+                value={modelMaxBudget}
+                onChange={setModelMaxBudget}
+                availableModels={userModels}
+                usage={userData.user_info?.model_max_budget_usage}
+                hint={t("users.editView.fields.modelMaxBudgetHint")}
+              />
+            </>
           )}
 
           <FormField control={form.control} name="metadata" label={t("users.editView.fields.metadata")}>
             {({ ref, value, ...control }) => (
-              <Textarea
-                {...control}
-                ref={ref}
-                value={value ?? ""}
-                rows={4}
-                placeholder={t("users.editView.fields.metadataPlaceholder")}
-              />
+              <>
+                <Textarea
+                  {...control}
+                  ref={ref}
+                  value={value ?? ""}
+                  rows={4}
+                  placeholder={t("users.editView.fields.metadataPlaceholder")}
+                />
+                {!isBulkEdit && (
+                  <SemanticCacheJsonControls
+                    value={value}
+                    onChange={(metadata) =>
+                      control.onChange(metadata === "{}" ? JSON.stringify({ cache_params: null }, null, 2) : metadata)
+                    }
+                  />
+                )}
+              </>
             )}
           </FormField>
         </FieldGroup>

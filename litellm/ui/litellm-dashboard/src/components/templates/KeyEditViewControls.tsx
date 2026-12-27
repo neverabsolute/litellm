@@ -49,10 +49,12 @@ export const KeyTypeSelect = ({
   id,
   value,
   onChange,
+  canPickManagement,
 }: {
   id: string;
   value: string;
   onChange: (value: string) => void;
+  canPickManagement: boolean;
 }) => {
   const { t } = useTranslation();
   const term = useTerminology();
@@ -72,7 +74,11 @@ export const KeyTypeSelect = ({
       </SelectTrigger>
       <SelectContent>
         {keyTypeOptions.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
+          <SelectItem
+            key={option.value}
+            value={option.value}
+            disabled={option.value === "management" && !canPickManagement}
+          >
             <div className="py-1">
               <div className="font-medium">{option.label}</div>
               <div className="mt-0.5 text-[11px] text-muted-foreground">{option.hint}</div>
@@ -237,7 +243,7 @@ export const KeyBudgetNumberField = ({
 
 interface KeyTagListFieldProps {
   readonly control: Control<KeyEditFormValues>;
-  readonly name: "tags" | "allowed_ips";
+  readonly name: "tags";
   readonly label: React.ReactNode;
   readonly placeholder: string;
   readonly options?: readonly string[];
@@ -265,16 +271,3 @@ export const KeyTagListField = ({
     )}
   </FormField>
 );
-
-export const KeyAllowedIpsField = ({ control }: { control: Control<KeyEditFormValues> }) => {
-  const { t } = useTranslation();
-  return (
-    <KeyTagListField
-      control={control}
-      name="allowed_ips"
-      label={labelWithHint(t("keyAllowedIps.label"), t("keyAllowedIps.hint"))}
-      placeholder={t("keyAllowedIps.placeholder")}
-      tokenSeparators={[",", " "]}
-    />
-  );
-};

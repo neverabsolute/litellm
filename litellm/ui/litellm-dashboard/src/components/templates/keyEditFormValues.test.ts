@@ -4,6 +4,41 @@ import { keyEditFormSchema, toKeyEditFormValues, toSubmittedValues } from "./key
 
 const parse = (values: Record<string, unknown>) => keyEditFormSchema.safeParse(values);
 
+it("loads the stored IP allowlist and clears it only when edited", () => {
+  const values = toKeyEditFormValues({ allowed_ips: ["192.0.2.1", "2001:db8::/32"] } as KeyResponse);
+  const gates = { canViewPrompts: true };
+  expect(values.allowed_ips).toBe("192.0.2.1, 2001:db8::/32");
+  expect(toSubmittedValues(values, gates)).not.toHaveProperty("allowed_ips");
+  expect(toSubmittedValues({ ...values, allowed_ips: "" }, { ...gates, allowedIpsChanged: true })).toHaveProperty(
+    "allowed_ips",
+    [],
+  );
+});
+
+it("falls back to the allowlist an old key still keeps in metadata, and hides it from the metadata JSON", () => {
+  const values = toKeyEditFormValues({
+    allowed_ips: [],
+    metadata: { allowed_ips: ["10.0.0.0/8"], note: "keep" },
+  } as unknown as KeyResponse);
+
+  expect(values.allowed_ips).toBe("10.0.0.0/8");
+  expect(JSON.parse(values.metadata ?? "")).toEqual({ note: "keep" });
+});
+
+it("prefers the allowlist column over a legacy metadata copy", () => {
+  const values = toKeyEditFormValues({
+    allowed_ips: ["192.0.2.1"],
+    metadata: { allowed_ips: ["10.0.0.0/8"] },
+  } as unknown as KeyResponse);
+
+  expect(values.allowed_ips).toBe("192.0.2.1");
+});
+
+it("rejects an allowlist entry that is not an address or range", () => {
+  expect(parse({ allowed_ips: "10.0.0.0/8, 2001:db8::7" }).success).toBe(true);
+  expect(parse({ allowed_ips: "10.0.0.0/8, office" }).success).toBe(false);
+});
+
 describe("tpd_limit round trip", () => {
   const keyData = { token: "tok", models: [], rpm_limit: 5, tpd_limit: 250000 } as unknown as KeyResponse;
 

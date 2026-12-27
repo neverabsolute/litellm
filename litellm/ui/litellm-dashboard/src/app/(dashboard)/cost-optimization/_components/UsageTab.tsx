@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import { parseAsStringLiteral, useQueryState } from "nuqs";
+import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AreaChart, BarChart, CustomLegend, DonutChart } from "@/components/shared/charts";
@@ -30,27 +31,35 @@ interface UsageTabProps {
   activity: DailyActivityRange;
 }
 
+const SAVINGS_VIEWS: readonly SavingsAccumulation[] = ["cumulative", "per-interval"];
+const savingsViewParser = parseAsStringLiteral(SAVINGS_VIEWS).withDefault("cumulative");
+
 const UsageTab: React.FC<UsageTabProps> = ({ activity }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { dateValue, onDateChange, results, loading } = activity;
 
   const startTime = dateValue.from ?? null;
   const endTime = dateValue.to ?? null;
 
-  const [accumulation, setAccumulation] = useState<SavingsAccumulation>("cumulative");
+  const [accumulation, setAccumulation] = useQueryState("savings", savingsViewParser);
 
-  const perInterval = useMemo<SavingsPoint[]>(() => savingsSeriesOf(results), [results]);
+  const perInterval = useMemo<SavingsPoint[]>(() => savingsSeriesOf(results, i18n.language), [results, i18n.language]);
 
   // Cumulative anchors on a synthetic $0 point at the range start so a short
   // range (down to a single day) rises from zero instead of floating as one dot.
   const overTime = useMemo(() => {
     if (accumulation !== "cumulative") return perInterval;
-    const startLabel = startTime ? shortDate(localIsoDay(startTime)) : "";
+    const startLabel = startTime ? shortDate(localIsoDay(startTime), i18n.language) : "";
     return withStartAnchor(toCumulative(perInterval), startLabel);
-  }, [accumulation, perInterval, startTime]);
+  }, [accumulation, perInterval, startTime, i18n.language]);
 
   const intervalLabel = t("costOptimization.usage.perDay");
-  const rangeLabel = formatRangeLabel(startTime ?? undefined, endTime ?? undefined);
+  const savingsLabels = {
+    Compression: t("costOptimization.usage.savings.drivers.compression"),
+    "Prompt caching": t("costOptimization.usage.savings.drivers.promptCaching"),
+    "Auto-router": t("costOptimization.usage.savings.drivers.autoRouter"),
+  };
+  const rangeLabel = formatRangeLabel(startTime ?? undefined, endTime ?? undefined, i18n.language);
   const savingsSubtitle = [
     accumulation === "cumulative"
       ? t("costOptimization.usage.savings.runningTotal")
@@ -93,8 +102,13 @@ const UsageTab: React.FC<UsageTabProps> = ({ activity }) => {
             <CardTitle>{t("costOptimization.usage.savings.title")}</CardTitle>
             <CardDescription>{savingsSubtitle}</CardDescription>
             <CardAction className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
-              <CustomLegend categories={SAVINGS_SERIES} colors={SAVINGS_COLORS} />
-              <Tabs value={accumulation} onValueChange={(value) => setAccumulation(value as SavingsAccumulation)}>
+              <CustomLegend categories={SAVINGS_SERIES} categoryLabels={savingsLabels} colors={SAVINGS_COLORS} />
+              <Tabs
+                value={accumulation}
+                onValueChange={(value) =>
+                  void setAccumulation(value === "per-interval" ? "per-interval" : "cumulative")
+                }
+              >
                 <TabsList>
                   <TabsTrigger value="cumulative">{t("costOptimization.usage.savings.cumulative")}</TabsTrigger>
                   <TabsTrigger value="per-interval">{intervalLabel}</TabsTrigger>
@@ -108,6 +122,7 @@ const UsageTab: React.FC<UsageTabProps> = ({ activity }) => {
                 data={overTime}
                 index="date"
                 categories={SAVINGS_SERIES}
+                categoryLabels={savingsLabels}
                 colors={SAVINGS_COLORS}
                 valueFormatter={usd}
                 showLegend={false}
@@ -121,6 +136,7 @@ const UsageTab: React.FC<UsageTabProps> = ({ activity }) => {
                 data={overTime}
                 index="date"
                 categories={SAVINGS_SERIES}
+                categoryLabels={savingsLabels}
                 colors={SAVINGS_COLORS}
                 valueFormatter={usd}
                 showLegend={false}
@@ -135,7 +151,7 @@ const UsageTab: React.FC<UsageTabProps> = ({ activity }) => {
           <CardContent>
             <DonutChart
               className="h-80"
-              data={byDriver}
+              data={byDriver.map((driver) => ({ ...driver, driver: savingsLabels[driver.driver] }))}
               index="driver"
               category="usd"
               colors={byDriver.map((d) => d.color)}

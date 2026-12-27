@@ -14,12 +14,27 @@ const baseInput: KeyCreateInput = {
   routerSettings: null,
   budgetLimits: [],
   tagRateLimits: [],
+  modelRateLimits: [],
   budgetFallbacks: {},
   modelMaxBudget: {},
 };
 
 const build = (formValues: Record<string, unknown>, overrides: Partial<KeyCreateInput> = {}): KeyPayloadResult =>
   buildKeyCreatePayload({ ...baseInput, ...overrides, formValues });
+
+it("sends the IP allowlist as an array of addresses and CIDRs", () => {
+  expect(build({ allowed_ips: "192.0.2.1, 2001:db8::/32, " })).toMatchObject({
+    payload: { allowed_ips: ["192.0.2.1", "2001:db8::/32"] },
+  });
+});
+
+it("drops an allowlist typed into the metadata JSON so only the dedicated field sets it", () => {
+  const result = build({ metadata: JSON.stringify({ note: "keep", allowed_ips: ["0.0.0.0/0"] }) });
+  expect(result.kind).toBe("ok");
+  if (result.kind !== "ok") throw new Error(result.kind);
+  expect(JSON.parse(String(result.payload.metadata))).toEqual({ note: "keep" });
+  expect(result.payload).not.toHaveProperty("allowed_ips");
+});
 
 it.each([false, true])("preserves the prompt storage restriction %s in key metadata", (store) => {
   const result = build({ metadata: JSON.stringify({ note: "keep", store_prompts_in_spend_logs: store }) });
@@ -364,6 +379,32 @@ describe("keys sourced from component state", () => {
         ),
       ),
     ).toStrictEqual(aliasOnly({ tag_rpm_limit: { prod: 10 } }));
+  });
+
+  it("reduces model rows into model_tpm_limit and model_rpm_limit maps", () => {
+    expect(
+      payloadOf(
+        build(
+          { key_alias: "my-key" },
+          {
+            modelRateLimits: [
+              { id: "m-1", model: "gpt-5", tpm_limit: 1000, rpm_limit: 5 },
+              { id: "m-2", model: "claude-opus", tpm_limit: null, rpm_limit: 7 },
+            ],
+          },
+        ),
+      ),
+    ).toStrictEqual(
+      aliasOnly({ model_tpm_limit: { "gpt-5": 1000 }, model_rpm_limit: { "gpt-5": 5, "claude-opus": 7 } }),
+    );
+  });
+
+  it("omits the model limit maps when no row is complete", () => {
+    expect(
+      payloadOf(
+        build({ key_alias: "my-key" }, { modelRateLimits: [{ id: "m-1", model: null, tpm_limit: 10, rpm_limit: 10 }] }),
+      ),
+    ).toStrictEqual(aliasOnly());
   });
 
   it("omits tag_rpm_limit when no row is complete", () => {

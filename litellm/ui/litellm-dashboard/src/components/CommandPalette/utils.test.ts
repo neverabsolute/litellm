@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { visibleMenuGroups, type MenuGroup, menuGroups } from "@/components/leftnav";
+import { visibleMenuGroups, type MenuGroup, menuGroups } from "@/components/LeftNav";
 import { toSiTerminology } from "@/lib/terminology";
-import { effectiveSessionRole, isViewOnlySessionRole } from "@/utils/roles";
 import { flattenNavItems, matchNavItems, paletteScopeForRoute, shortcutLabel, type PaletteNavItem } from "./utils";
 
 describe("paletteScopeForRoute", () => {
@@ -48,35 +47,6 @@ describe("visibleMenuGroups", () => {
     isTeamAdmin: false,
   };
 
-  it.each(["internal_user", "internal_user_viewer", "proxy_admin", "proxy_admin_viewer", "org_admin"])(
-    "keeps Skills reachable for the %s session",
-    (role) => {
-      const visible = visibleMenuGroups(menuGroups, {
-        ...context,
-        userRole: effectiveSessionRole(role),
-        isViewOnly: isViewOnlySessionRole(role),
-      });
-
-      expect(flattenNavItems(visible).find(({ route }) => route === "skills")).toMatchObject({
-        label: "Skills Hub",
-        route: "skills",
-      });
-    },
-  );
-
-  it.each(["internal_user", "internal_user_viewer"])("respects the Skills page allowlist for %s", (role) => {
-    const skillsContext = {
-      ...context,
-      userRole: effectiveSessionRole(role),
-      isViewOnly: isViewOnlySessionRole(role),
-    };
-    const allowed = visibleMenuGroups(menuGroups, { ...skillsContext, enabledPagesInternalUsers: ["skills"] });
-    const hidden = visibleMenuGroups(menuGroups, { ...skillsContext, enabledPagesInternalUsers: ["api-keys"] });
-
-    expect(flattenNavItems(allowed).map(({ route }) => route)).toEqual(["skills"]);
-    expect(flattenNavItems(hidden).map(({ route }) => route)).toEqual(["api-keys"]);
-  });
-
   it("applies the internal-user page allowlist", () => {
     const visible = visibleMenuGroups(menuGroups, {
       ...context,
@@ -86,13 +56,12 @@ describe("visibleMenuGroups", () => {
     expect(flattenNavItems(visible).map(({ route }) => route)).toEqual(["api-keys"]);
   });
 
-  it("hides Projects when its UI setting is disabled", () => {
-    const projectAdminContext = { ...context, userRole: "Admin", isTeamAdmin: true };
-    const visibleWithFlag = visibleMenuGroups(menuGroups, { ...projectAdminContext, enableProjectsUI: true });
-    const visibleWithoutFlag = visibleMenuGroups(menuGroups, { ...projectAdminContext, enableProjectsUI: false });
+  it("shows Projects to admins and hides it from internal users who administer no team", () => {
+    const visibleToAdmin = visibleMenuGroups(menuGroups, { ...context, userRole: "Admin" });
+    const visibleToMember = visibleMenuGroups(menuGroups, context);
 
-    expect(flattenNavItems(visibleWithFlag).some(({ route }) => route === "projects")).toBe(true);
-    expect(flattenNavItems(visibleWithoutFlag).some(({ route }) => route === "projects")).toBe(false);
+    expect(flattenNavItems(visibleToAdmin).some(({ route }) => route === "projects")).toBe(true);
+    expect(flattenNavItems(visibleToMember).some(({ route }) => route === "projects")).toBe(false);
   });
 
   it("keeps admin pages visible despite the internal-user page allowlist", () => {

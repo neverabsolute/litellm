@@ -9,9 +9,13 @@ interface KeyRow {
 const { mockReplace, mockUseKeys, mockUiHref, state } = vi.hoisted(() => {
   const state = {
     search: "login=success",
+    controlPlane: false,
     userRole: "Internal User",
     keys: [] as KeyRow[],
     returnUrl: null as string | null,
+    enabledPagesInternalUsers: null as string[] | null,
+    teams: [] as { team_id: string; members_with_roles: { user_id: string; role: string }[] }[],
+    isTeamsLoading: false,
   };
   return {
     state,
@@ -31,12 +35,28 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     authLoading: false,
-    token: "tok",
+    token: state.controlPlane ? null : "tok",
     userRole: state.userRole,
     userID: "user-1",
   }),
 }));
+vi.mock("@/contexts/ControlPlaneContext", () => ({
+  useControlPlane: () => (state.controlPlane ? { selected: null, principal: { scopes: [] } } : null),
+}));
 vi.mock("@/app/(dashboard)/hooks/keys/useKeys", () => ({ useKeys: mockUseKeys }));
+vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({
+  default: () => ({ isLoading: false, userId: "user-1", userRole: state.userRole, isViewOnly: false }),
+}));
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useUISettings", () => ({
+  useUISettings: () => ({
+    isLoading: false,
+    data: { values: { enabled_ui_pages_internal_users: state.enabledPagesInternalUsers } },
+  }),
+}));
+vi.mock("@/app/(dashboard)/hooks/teams/useTeams", () => ({
+  useTeams: () => ({ data: state.isTeamsLoading ? undefined : state.teams, isLoading: state.isTeamsLoading }),
+}));
+vi.mock("@/app/(dashboard)/hooks/useIsOrgAdmin", () => ({ default: () => false }));
 vi.mock("@/app/(dashboard)/home/_components/HomePage", () => ({
   default: () => <div data-testid="home-page" />,
 }));
@@ -80,9 +100,13 @@ describe("dashboard landing", () => {
   afterEach(() => {
     Object.defineProperty(window, "location", { configurable: true, value: realLocation });
     state.search = "login=success";
+    state.controlPlane = false;
     state.userRole = "Internal User";
     state.keys = [];
     state.returnUrl = null;
+    state.enabledPagesInternalUsers = null;
+    state.teams = [];
+    state.isTeamsLoading = false;
     mockReplace.mockClear();
     mockUseKeys.mockClear();
     mockUiHref.mockClear();
@@ -108,9 +132,51 @@ describe("dashboard landing", () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  it("sends an internal user to their first visible page when Home is hidden from them", () => {
+    state.enabledPagesInternalUsers = ["api-keys"];
+    render(<CreateKeyPage />);
+    expect(mockReplace).toHaveBeenCalledWith("/mocked-ui/api-keys");
+    expect(screen.queryByTestId("home-page")).not.toBeInTheDocument();
+  });
+
+  it("waits for team data before picking the first visible page for a team admin", () => {
+    state.enabledPagesInternalUsers = ["projects", "transform-request"];
+    state.isTeamsLoading = true;
+    const { rerender } = render(<CreateKeyPage />);
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    state.isTeamsLoading = false;
+    state.teams = [{ team_id: "team-1", members_with_roles: [{ user_id: "user-1", role: "admin" }] }];
+    rerender(<CreateKeyPage />);
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenCalledWith("/mocked-ui/projects");
+  });
+
+  it("keeps an internal user on Home when the page allowlist includes it", () => {
+    state.enabledPagesInternalUsers = ["home", "api-keys"];
+    render(<CreateKeyPage />);
+    expect(screen.getByTestId("home-page")).toBeInTheDocument();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("keeps an admin on Home despite the internal-user page allowlist", () => {
+    state.userRole = "Admin";
+    state.enabledPagesInternalUsers = ["api-keys"];
+    render(<CreateKeyPage />);
+    expect(screen.getByTestId("home-page")).toBeInTheDocument();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
   it("never looks a user's keys up to decide where the landing goes", () => {
     render(<CreateKeyPage />);
     expect(mockUseKeys).not.toHaveBeenCalled();
+  });
+
+  it("does not redirect a signed-in control-plane session to the legacy login", () => {
+    state.controlPlane = true;
+    render(<CreateKeyPage />);
+    expect(mockLocationReplace).not.toHaveBeenCalled();
+    expect(screen.getByTestId("home-page")).toBeInTheDocument();
   });
 
   it("redirects an old ?page= bookmark to its path route without rendering the keys dashboard", () => {
