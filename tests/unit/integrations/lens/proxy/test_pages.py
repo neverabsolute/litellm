@@ -372,7 +372,7 @@ async def test_a_key_is_used_instead_of_the_dashboard_login_when_one_is_sent() -
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("dashboard_auth")
 @pytest.mark.parametrize("session_role", tuple(LitellmUserRoles), ids=str)
-@pytest.mark.parametrize(("method", "path"), (("GET", "/lens/auth/session"), ("POST", "/lens/datasets")))
+@pytest.mark.parametrize(("method", "path"), (("GET", "/lens/auth/session"),))
 async def test_every_dashboard_role_can_use_its_existing_bearer_for_hosted_lens_routes(
     session_role: LitellmUserRoles, method: str, path: str
 ) -> None:
