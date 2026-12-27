@@ -450,7 +450,12 @@ if TYPE_CHECKING:
 else:
     _GENERIC_API_LOGGER_CLS: Final = GenericAPILogger
 _AssembledStreamResponse: TypeAlias = (
-    ModelResponse | TextCompletionResponse | ResponsesAPIResponse | InteractionsAPIResponse | TranscriptionResponse
+    ModelResponse
+    | TextCompletionResponse
+    | ResponsesAPIResponse
+    | InteractionsAPIResponse
+    | TranscriptionResponse
+    | ImageResponse
 )
 _in_memory_loggers: Final[list[CustomLogger]] = []
 
@@ -5063,7 +5068,7 @@ class Logging(LiteLLMLoggingBaseClass):
         self,
         response: _AssembledStreamResponse,
     ) -> _AssembledStreamResponse:
-        if isinstance(response, TranscriptionResponse):
+        if isinstance(response, (TranscriptionResponse, ImageResponse)):
             return response
         return self._client_facing_streaming_response(self._as_served_chat_response(response))
 

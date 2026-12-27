@@ -239,12 +239,6 @@ def _column_total(rows: Sequence[Mapping[str, object]], column: str) -> object:
     return reduce(sum_of, (row.get(column, 0) for row in rows), 0)
 
 
-def _rounded_spend(value: object) -> float:
-    if isinstance(value, (int, float)):
-        return round(value, 2)
-    raise TypeError(f"type {type(value).__name__} doesn't define __round__ method")
-
-
 async def _scope_api_keys(
     prisma_client: PrismaClient, *, where_conditions: Mapping[str, object], start: datetime | None, end: datetime | None
 ) -> tuple[str, ...] | None:

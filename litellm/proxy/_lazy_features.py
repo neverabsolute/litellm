@@ -41,38 +41,17 @@ class _RouterModule(Protocol):
     def router(self) -> "APIRouter": ...
 
 
-class _ClaudeCodeMarketplaceModule(Protocol):
-    @property
-    def claude_code_marketplace_router(self) -> "APIRouter": ...
-
-
 class _ScimModule(Protocol):
     @property
     def scim_router(self) -> "APIRouter": ...
-
-
-class _AsgiAppModule(Protocol):
-    @property
-    def app(self) -> ASGIApp: ...
 
 
 def _module_router(module: object) -> "APIRouter":
     return require_attributes(module, _RouterModule, "router").router
 
 
-def _claude_code_marketplace_router(module: object) -> "APIRouter":
-    marketplace_module: Final = require_attributes(
-        module, _ClaudeCodeMarketplaceModule, "claude_code_marketplace_router"
-    )
-    return marketplace_module.claude_code_marketplace_router
-
-
 def _scim_router(module: object) -> "APIRouter":
     return require_attributes(module, _ScimModule, "scim_router").scim_router
-
-
-def _module_app(module: object) -> ASGIApp:
-    return require_attributes(module, _AsgiAppModule, "app").app
 
 
 def _include_router(

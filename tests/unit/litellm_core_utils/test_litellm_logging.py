@@ -123,6 +123,7 @@ from litellm.types.utils import (
     Delta,
     GenericStreamingChunk,
     ImageResponse,
+    TranscriptionResponse,
     ImageUsage,
     ImageUsageInputTokensDetails,
     LiteLLMCommonStrings,
@@ -844,6 +845,16 @@ def test_with_client_facing_stream_model_stamps_a_copy_of_the_priced_response(lo
     logging_obj.client_facing_stream_model = "claude-opus-4.6"
     logged = logging_obj._with_client_facing_stream_model(response)
     assert (logged.model, response.model) == ("claude-opus-4.6", "claude-opus-4-6@default")
+
+
+@pytest.mark.parametrize("result", [TranscriptionResponse(text="hello"), ImageResponse(created=1, data=[])])
+def test_a_streamed_result_without_a_model_is_logged_when_the_proxy_set_one(logging_obj, result):
+    logging_obj.stream = True
+    logging_obj.client_facing_stream_model = "client-model"
+    now = datetime.datetime.now()
+    logging_obj.success_handler(result=result, start_time=now, end_time=now)
+    assert logging_obj.model_call_details["complete_streaming_response"] == result
+    assert logging_obj.model_call_details["standard_logging_object"]["status"] == "success"
 
 
 def test_with_client_facing_stream_model_keeps_the_response_when_the_proxy_set_no_model(logging_obj):
