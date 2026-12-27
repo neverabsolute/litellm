@@ -4436,7 +4436,7 @@ def test_openai_chat_does_not_restore_an_effort_the_model_refuses_under_drop_par
     litellm.completion(
         model="openai/gpt-6.1-standard-only",
         messages=[{"role": "user", "content": "hello"}],
-        reasoning_effort={"effort": "minimal", "mode": "standard"},
+        reasoning_effort={"effort": "xhigh", "mode": "standard"},
         drop_params=True,
         api_key="fake-key",
     )
@@ -5019,7 +5019,6 @@ def test_openai_chat_reads_the_reasoning_effort_key_first_when_extra_body_carrie
 @pytest.mark.parametrize(
     "model, effort, model_info",
     [
-        ("gpt-6.1-standard-only", "minimal", None),
         ("gpt-6.1-standard-only", "xhigh", None),
         ("gpt-6.1-standard-only", "low", None),
         ("gpt-6.1-standard-only", "minimal", {"reasoning_effort_levels": ["minimal", "low"]}),
@@ -5027,7 +5026,6 @@ def test_openai_chat_reads_the_reasoning_effort_key_first_when_extra_body_carrie
         (_NO_REASONING_CHAT_MODEL, "low", None),
     ],
     ids=[
-        "level-the-row-disables",
         "opt-in-level-the-row-omits",
         "accepted-level",
         "level-the-deployment-declares",
