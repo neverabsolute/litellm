@@ -32,7 +32,7 @@ from prisma.errors import (
 
 import litellm
 from litellm._logging import verbose_proxy_logger
-from litellm.constants import INVALID_VIRTUAL_KEY_ERROR_MARKER
+from litellm.constants import INVALID_VIRTUAL_KEY_ERROR_MARKER, MAX_INVALID_KEYS_PER_IP
 from litellm.exceptions import BudgetExceededError
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.proxy._types import (
@@ -46,8 +46,10 @@ from litellm.proxy.auth.auth_exception_handler import (
     UserAPIKeyAuthExceptionHandler,
     _as_proxy_exception,
 )
-from litellm.proxy.auth.auth_utils import is_invalid_virtual_key_error
+from litellm.proxy.auth.auth_utils import is_invalid_virtual_key_error, pre_db_read_auth_checks
+from litellm.proxy.auth.invalid_key_bans import AddressBannedError
 from litellm.proxy.auth.model_access_denied import ModelAccessDeniedHTTPException
+from litellm.proxy.auth.resolvers.exceptions import KeyNotFoundError
 from litellm.proxy.db.db_lookup_gate import DBLookupDeadlineExceeded, bounded_db_lookup
 from litellm.proxy.db.db_span import db_span
 from litellm.proxy.db.db_spend_update_writer import DBSpendUpdateWriter
@@ -1393,6 +1395,36 @@ async def _reject_and_read_failure_row(
     row_metadata: Final = json.loads(row["metadata"])
     assert isinstance(row_metadata, dict)
     return exc_info.value, row_metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client", "make_error", "banned"),
+    [
+        ("9.9.9.1", lambda: KeyNotFoundError("hash"), True),
+        ("9.9.9.2", lambda: _marked_malformed_key_error(), True),
+        ("9.9.9.3", lambda: BudgetExceededError(current_cost=2, max_budget=1), False),
+        ("9.9.9.4", lambda: HTTPException(status_code=401, detail="No api key passed in."), False),
+    ],
+)
+async def test_only_unknown_keys_get_an_address_refused_before_its_key_is_checked(
+    monkeypatch: pytest.MonkeyPatch, client: str, make_error: Callable[[], Exception], banned: bool
+) -> None:
+    from litellm.proxy import proxy_server
+
+    monkeypatch.setattr(proxy_server, "general_settings", {"trusted_proxy_ranges": []})
+    for n in range(MAX_INVALID_KEYS_PER_IP + 1):
+        with pytest.raises(ProxyException):
+            await UserAPIKeyAuthExceptionHandler.handle_authentication_error(
+                make_error(), _http_request(client), {}, "/v1/chat/completions", None, f"sk-guess-{n}"
+            )
+
+    check: Final = pre_db_read_auth_checks(_http_request(client), {}, "/v1/chat/completions")
+    if not banned:
+        await check
+        return
+    with pytest.raises(AddressBannedError):
+        await check
 
 
 _FORGED_CLIENT: Final = {"requester_ip_address": "198.51.100.4", "user_agent": "forged/1"}

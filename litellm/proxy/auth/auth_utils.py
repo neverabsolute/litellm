@@ -1419,7 +1419,11 @@ async def pre_db_read_auth_checks(
     Raises:
     - HTTPException if request fails initial auth checks
     """
-    from litellm.proxy.proxy_server import general_settings, llm_router
+    from litellm.proxy.auth.invalid_key_bans import invalid_key_bans  # noqa: PLC0415  # import cycle
+    from litellm.proxy.proxy_server import general_settings, general_settings_view, llm_router
+
+    settings: Final = general_settings_view()
+    invalid_key_bans.refuse_if_banned(request, settings)
 
     # Check 1. request size
     await check_if_request_size_is_safe(request=request)
@@ -1441,9 +1445,7 @@ async def pre_db_read_auth_checks(
 
     # Check 3. Check if IP address is allowed
     from litellm.proxy.auth.ip_access import enforce_allowed_ips
-    from litellm.proxy.proxy_server import general_settings_view
 
-    settings: Final = general_settings_view()
     enforce_allowed_ips(request, settings, settings.get("allowed_ips"), "global")
 
     require_proxy_allowed_route(route)

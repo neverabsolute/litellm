@@ -30,6 +30,7 @@ from litellm.proxy.auth.auth_utils import (  # noqa: F401  # legacy module expor
     mark_invalid_virtual_key_error,
     normalize_request_route,
 )
+from litellm.proxy.auth.invalid_key_bans import AddressBannedError, invalid_key_bans
 from litellm.proxy.auth.ip_access import IPNotAllowedError, client_ip_from_request
 from litellm.proxy.auth.model_access_denied import ModelAccessDeniedHTTPException
 from litellm.proxy.auth.resolvers.exceptions import KeyNotFoundError
@@ -312,7 +313,10 @@ class UserAPIKeyAuthExceptionHandler:
             # (suppressible via LITELLM_LOG=ERROR); anything else is unexpected and logs at ERROR.
             log_extra: Final = {"requester_ip": requester_ip}
             is_invalid_virtual_key: Final = is_invalid_virtual_key_error(e)
-            is_quiet_log: Final = is_unauthorized_error(e) and not litellm.log_client_error_tracebacks
+            is_banned: Final = isinstance(e, AddressBannedError)
+            if is_invalid_virtual_key or isinstance(e, KeyNotFoundError):
+                invalid_key_bans.record_invalid_key(request, general_settings_view(), api_key)
+            is_quiet_log: Final = (is_unauthorized_error(e) or is_banned) and not litellm.log_client_error_tracebacks
             logger: Final = verbose_proxy_stdout_logger if is_quiet_log else verbose_proxy_logger
             logger.log(
                 logging.WARNING if is_quiet_log else logging.ERROR,
@@ -385,7 +389,7 @@ class UserAPIKeyAuthExceptionHandler:
                 _as_proxy_exception(e, current_general_settings()), is_invalid_virtual_key
             )
             # If a quiet-logged malformed-key transform yields non-401, escalate to ERROR
-            if is_quiet_log and str(final_exception.code) != str(status.HTTP_401_UNAUTHORIZED):
+            if is_quiet_log and not is_banned and str(final_exception.code) != str(status.HTTP_401_UNAUTHORIZED):
                 verbose_proxy_logger.error(
                     "litellm.proxy.proxy_server.user_api_key_auth(): Exception occured - %s\nRequester IP Address:%s",
                     final_exception,
