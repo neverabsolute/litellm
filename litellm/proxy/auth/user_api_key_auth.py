@@ -168,6 +168,7 @@ from litellm.proxy.auth.impersonation import (
 from litellm.proxy.auth.impersonation import (
     UserLookup as ImpersonationUserLookup,
 )
+from litellm.proxy.auth.ip_access import IPNotAllowedError, enforce_allowed_ips, is_ip_allowed
 from litellm.proxy.auth.jwt import is_jwt
 from litellm.proxy.auth.network import TrustedProxyConfig, resolve_network_context
 from litellm.proxy.auth.oauth2_check import Oauth2Handler
@@ -2502,6 +2503,38 @@ async def _authenticate_oauth2_proxy(
     return oauth2_proxy_auth.model_copy(update={"user_role": oauth2_proxy_role})
 
 
+async def _stored_key_allowed_ips(api_key: str) -> tuple[str, ...]:
+    from litellm.proxy.proxy_server import prisma_client, user_api_key_cache
+
+    try:
+        key: Final = IdentityStore.key_from_principal(
+            await IdentityStore(prisma_client, user_api_key_cache).resolve(hashed_token=hash_token(api_key))
+        )
+    except Exception:  # noqa: BLE001  # an unread key grants nothing, or a database outage would open the allowlist
+        return ()
+    return tuple(key.allowed_ips or ())
+
+
+async def _global_ip_refusal(
+    request: Request, api_key: str, settings: Mapping[str, object]
+) -> IPNotAllowedError | None:
+    """None for a caller on the global allowlist. A caller outside it is refused, unless the allowlist of the key it
+    presents covers its address. That caller's refusal is returned, to hold against the identity it signs in as."""
+    try:
+        enforce_allowed_ips(request, settings, settings.get("allowed_ips"), "global")
+    except IPNotAllowedError as refusal:
+        key_allowed_ips: Final = await _stored_key_allowed_ips(api_key) if api_key else ()
+        if not key_allowed_ips or not is_ip_allowed(refusal.client_ip, key_allowed_ips):
+            raise
+        return refusal
+    return None
+
+
+def _require_own_ip_allowlist(identity: UserAPIKeyAuth, refusal: IPNotAllowedError | None) -> None:
+    if refusal is not None and not identity.allowed_ips:
+        raise refusal
+
+
 async def user_api_key_auth_builder(
     request: Request,
     api_key: str,
@@ -2535,6 +2568,7 @@ async def user_api_key_auth_builder(
                     request=request,
                     route=route,
                     defer_team_checks=defer_team_checks,
+                    defer_ip_check=True,
                 )
             pass_through_endpoints: Final[list[dict] | None] = general_settings.get("pass_through_endpoints", None)
             ## CHECK IF X-LITELM-API-KEY IS PASSED IN - supercedes Authorization header
@@ -2560,6 +2594,7 @@ async def user_api_key_auth_builder(
                     custom_litellm_key_header_name=custom_litellm_key_header_name,
                     jwt_auth_enabled=iap_jwt_enabled,
                 )
+            ip_refusal: Final = await _global_ip_refusal(request, api_key, auth_settings)
 
             if open_telemetry_logger is not None:
                 # Reuse the span created by user_api_key_auth (before body parse)
@@ -2575,6 +2610,7 @@ async def user_api_key_auth_builder(
                 else None
             )
         if isinstance(custom, UserAPIKeyAuth):
+            _require_own_ip_allowlist(custom, ip_refusal)
             return await _custom_auth_identity(custom, request, request_data, route, parent_otel_span)
         handed_key: Final = isinstance(custom, str)
         if isinstance(custom, str):
@@ -2626,6 +2662,7 @@ async def user_api_key_auth_builder(
             denied_key = outcome.denied_key  # rebind-ok: see above
             auth_denial.raise_denial(outcome)
         authenticated: Final = await auth_identity.project(outcome, rust_host)
+        _require_own_ip_allowlist(authenticated, ip_refusal)
         _set_iap_authenticated(
             request,
             _is_configured_jwt_plan(plan, None if handed_key else custom_litellm_key_header_name, route, auth_settings),

@@ -26218,7 +26218,7 @@ export interface components {
             allowed_file_extensions?: string[] | null;
             /**
              * Allowed Ips
-             * @description IP addresses and CIDR ranges allowed to call the proxy. Unset or empty admits every address. Per-key allowed_ips narrow this further. The client IP is resolved through trusted_proxy_ranges.
+             * @description IP addresses and CIDR ranges allowed to call the proxy. Unset or empty admits every address. A key with its own allowed_ips is held to that list instead. The client IP is resolved through trusted_proxy_ranges.
              */
             allowed_ips?: string[] | null;
             /**

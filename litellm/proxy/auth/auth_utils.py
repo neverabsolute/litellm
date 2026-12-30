@@ -1406,11 +1406,12 @@ async def pre_db_read_auth_checks(
     route: str,
     *,
     defer_team_checks: bool = False,
+    defer_ip_check: bool = False,
 ):
     """
     1. Checks if request size is under max_request_size_mb (if set)
     2. Check if request body is safe (example user has not set api_base in request body)
-    3. Check if IP address is allowed (if set)
+    3. Check if IP address is allowed (if set), unless the caller defers it until it has read the key
     4. Check if request route is an allowed route on the proxy (if set)
 
     Returns:
@@ -1443,8 +1444,9 @@ async def pre_db_read_auth_checks(
     from litellm.proxy.auth.ip_access import enforce_allowed_ips
     from litellm.proxy.proxy_server import general_settings_view
 
-    settings: Final = general_settings_view()
-    enforce_allowed_ips(request, settings, settings.get("allowed_ips"), "global")
+    if not defer_ip_check:
+        settings: Final = general_settings_view()
+        enforce_allowed_ips(request, settings, settings.get("allowed_ips"), "global")
 
     require_proxy_allowed_route(route)
 

@@ -3592,6 +3592,80 @@ async def test_global_allowed_ips_block_before_key_lookup_and_record_the_denial(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key_allowed_ips", "client_ip", "admitted"),
+    [
+        (["0.0.0.0/0"], "203.0.113.9", True),
+        (["203.0.113.0/24"], "203.0.113.9", True),
+        (["203.0.113.0/24"], "198.51.100.23", False),
+        (["203.0.113.0/24"], "192.0.2.7", False),
+        ([], "203.0.113.9", False),
+        ([], "192.0.2.7", True),
+    ],
+)
+async def test_a_keys_own_allowed_ips_replace_the_global_list(
+    ip_restricted_proxy, monkeypatch, key_allowed_ips, client_ip, admitted
+):
+    monkeypatch.setitem(litellm.proxy.proxy_server.general_settings, "allowed_ips", ["192.0.2.0/24"])
+    key: Final = "sk-global-exception"
+    ip_restricted_proxy.set_cache(
+        key=AuthObject.virtual_key(hash_token(key)),
+        value=UserAPIKeyAuth(token=hash_token(key), allowed_ips=key_allowed_ips),
+    )
+
+    if admitted:
+        auth: Final = await user_api_key_auth(request=_cloudflare_request(client_ip), api_key=f"Bearer {key}")
+        assert auth.token == hash_token(key)
+        return
+    with pytest.raises(ProxyException) as denied:
+        await user_api_key_auth(request=_cloudflare_request(client_ip), api_key=f"Bearer {key}")
+    assert (denied.value.code, denied.value.message) == (
+        "403",
+        f"Access forbidden: IP address {client_ip} not allowed.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_key_never_opens_the_global_allowlist(ip_restricted_proxy, monkeypatch):
+    settings: Final = litellm.proxy.proxy_server.general_settings
+    monkeypatch.setitem(settings, "allowed_ips", ["192.0.2.0/24"])
+    monkeypatch.setitem(settings, "allow_requests_on_db_unavailable", True)
+
+    async def unavailable(*args: object, **kwargs: object) -> None:
+        raise httpx.ConnectError("database unavailable")
+
+    monkeypatch.setattr("litellm.proxy.auth.resolvers.store.load_key_object", unavailable)
+
+    with pytest.raises(ProxyException) as denied:
+        await user_api_key_auth(request=_cloudflare_request("203.0.113.9"), api_key="Bearer sk-unread")
+    assert denied.value.code == "403"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hands_back", ["key", "identity"])
+async def test_an_exempt_key_does_not_lift_the_global_list_for_another_identity(
+    ip_restricted_proxy, monkeypatch, hands_back
+):
+    monkeypatch.setitem(litellm.proxy.proxy_server.general_settings, "allowed_ips", ["192.0.2.0/24"])
+    exempt: Final = "sk-exempt"
+    other: Final = "sk-not-exempt"
+    for key, allowed_ips in ((exempt, ["0.0.0.0/0"]), (other, [])):
+        ip_restricted_proxy.set_cache(
+            key=AuthObject.virtual_key(hash_token(key)),
+            value=UserAPIKeyAuth(token=hash_token(key), allowed_ips=allowed_ips),
+        )
+
+    async def custom_auth(**_: object) -> str | UserAPIKeyAuth:
+        return other if hands_back == "key" else UserAPIKeyAuth(api_key=other)
+
+    monkeypatch.setattr("litellm.proxy.auth.user_api_key_auth.enterprise_custom_auth", custom_auth)
+
+    with pytest.raises(ProxyException) as denied:
+        await user_api_key_auth(request=_cloudflare_request("203.0.113.9"), api_key=f"Bearer {exempt}")
+    assert denied.value.code == "403"
+
+
+@pytest.mark.asyncio
 async def test_forged_cf_connecting_ip_from_outside_cloudflare_is_ignored(ip_restricted_proxy):
     from litellm.proxy._types import ProxyException
     from litellm.proxy.proxy_server import hash_token
